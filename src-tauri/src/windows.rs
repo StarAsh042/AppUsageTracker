@@ -7,8 +7,10 @@
 use std::sync::atomic::Ordering;
 
 use tauri::menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem, Submenu};
-use tauri::{AppHandle, Emitter, Manager, PhysicalPosition, WebviewWindow, WindowEvent};
-use tracker_core::settings::WidgetPrefs;
+use tauri::{
+    AppHandle, Emitter, Manager, PhysicalPosition, PhysicalSize, WebviewWindow, WindowEvent,
+};
+use tracker_core::settings::{resolve_geometry, WidgetPrefs, WindowGeometry};
 
 use crate::error::AppError;
 use crate::settings::{save_settings_file, set_widget_visible};
@@ -24,6 +26,41 @@ pub(crate) const WIDGET_LINE_V: (f64, f64) = (4.0, 160.0);
 
 /// 悬浮窗尺寸动画代数（新动画使旧动画失效）。
 static ANIM_GEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+fn current_monitors(app: &AppHandle) -> Vec<(i32, i32, u32, u32)> {
+    let mut monitors: Vec<(i32, i32, u32, u32)> = app
+        .available_monitors()
+        .ok()
+        .map(|list| {
+            list.into_iter()
+                .map(|m| {
+                    let p = m.position();
+                    let s = m.size();
+                    (p.x, p.y, s.width, s.height)
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    if monitors.is_empty() {
+        if let Ok(Some(m)) = app.primary_monitor() {
+            let p = m.position();
+            let s = m.size();
+            monitors.push((p.x, p.y, s.width, s.height));
+        }
+    }
+    monitors
+}
+
+fn record_window_geometry(app: &AppHandle, geometry: WindowGeometry, save: bool) {
+    {
+        let state = app.state::<AppState>();
+        let mut settings = state.settings.lock_or_recover();
+        settings.window.main = geometry;
+    }
+    if save {
+        save_settings_file(app);
+    }
+}
 
 /// 悬浮窗双击切换主界面（前端调用）。
 #[tauri::command]
@@ -55,15 +92,53 @@ pub(crate) fn setup_main_window(app: &AppHandle) {
         if !apply_system_backdrop(&w, false) {
             let _ = window_vibrancy::apply_acrylic(&w, Some((24, 26, 33, 90)));
         }
+        let saved = {
+            let state = app.state::<AppState>();
+            let settings = state.settings.lock_or_recover();
+            settings.window.main.clone()
+        };
+        if saved.width > 0 && saved.height > 0 {
+            let geometry = resolve_geometry(&saved, &current_monitors(app), (1080, 760));
+            let _ = w.set_position(PhysicalPosition::new(geometry.x, geometry.y));
+            let _ = w.set_size(PhysicalSize::new(geometry.width, geometry.height));
+        }
         let h = app.clone();
-        w.on_window_event(move |e| {
-            // 关闭 = 隐藏到托盘
-            if let WindowEvent::CloseRequested { api, .. } = e {
+        w.on_window_event(move |e| match e {
+            WindowEvent::Moved(_) | WindowEvent::Resized(_) => {
+                if let Some(m) = h.get_webview_window("main") {
+                    if let (Ok(p), Ok(s)) = (m.outer_position(), m.outer_size()) {
+                        record_window_geometry(
+                            &h,
+                            WindowGeometry {
+                                x: p.x,
+                                y: p.y,
+                                width: s.width,
+                                height: s.height,
+                            },
+                            false,
+                        );
+                    }
+                }
+            }
+            WindowEvent::CloseRequested { api, .. } => {
                 api.prevent_close();
                 if let Some(m) = h.get_webview_window("main") {
+                    if let (Ok(p), Ok(s)) = (m.outer_position(), m.outer_size()) {
+                        record_window_geometry(
+                            &h,
+                            WindowGeometry {
+                                x: p.x,
+                                y: p.y,
+                                width: s.width,
+                                height: s.height,
+                            },
+                            true,
+                        );
+                    }
                     let _ = m.hide();
                 }
             }
+            _ => {}
         });
     }
 }
@@ -81,6 +156,20 @@ pub(crate) fn create_widget_window(app: &AppHandle) -> tauri::Result<()> {
     } else {
         WIDGET_NORMAL
     };
+    let saved_widget = {
+        let state = app.state::<AppState>();
+        let settings = state.settings.lock_or_recover();
+        settings.window.widget.clone()
+    };
+    let restored_widget = if saved_widget.width > 0 && saved_widget.height > 0 {
+        Some(resolve_geometry(
+            &saved_widget,
+            &current_monitors(app),
+            (w as u32, h as u32),
+        ))
+    } else {
+        None
+    };
     // 窗口的固定属性（标题、透明、无边框、不占任务栏、无阴影、初始位置 12,12）
     // 声明在 tauri.conf.json 的 app.windows 里，且 create=false —— 启动时不自动建窗，
     // 由这里按需 from_config 建。配置里表达不了的只有随偏好变化的尺寸与置顶，
@@ -92,10 +181,16 @@ pub(crate) fn create_widget_window(app: &AppHandle) -> tauri::Result<()> {
         .iter()
         .find(|c| c.label == "widget")
         .ok_or(tauri::Error::WindowNotFound)?;
-    let win = tauri::WebviewWindowBuilder::from_config(app, config)?
-        .inner_size(w, h)
-        .always_on_top(prefs.always_on_top)
-        .build()?;
+    let mut builder = tauri::WebviewWindowBuilder::from_config(app, config)?
+        .always_on_top(prefs.always_on_top);
+    if let Some(g) = &restored_widget {
+        builder = builder
+            .position(g.x as f64, g.y as f64)
+            .inner_size(g.width as f64, g.height as f64);
+    } else {
+        builder = builder.inner_size(w, h);
+    }
+    let win = builder.build()?;
     // Win11 Mica 常显背板（失焦也保持磨砂，不再只在点击时透明）；旧系统退回 legacy 亚克力
     if !apply_system_backdrop(&win, false)
         && window_vibrancy::apply_acrylic(&win, Some(accent_tint(&prefs.accent))).is_err()
@@ -204,6 +299,13 @@ pub(crate) fn setup_widget_clamp(app: &AppHandle) {
                         && (s.height as f64 - eh * sf).abs() < 8.0
                     {
                         *st.widget_anchor.lock_or_recover() = (p.x, p.y);
+                        let mut settings = st.settings.lock_or_recover();
+                        settings.window.widget = WindowGeometry {
+                            x: p.x,
+                            y: p.y,
+                            width: s.width,
+                            height: s.height,
+                        };
                     }
                 }
             }
@@ -437,6 +539,16 @@ pub(crate) fn animate_window(
             let _ = win.set_position(PhysicalPosition::new(to.0 as i32, to.1 as i32));
             if let Some((ax, ay)) = end_anchor {
                 *app.state::<AppState>().widget_anchor.lock_or_recover() = (ax, ay);
+                if let (Ok(p), Ok(s)) = (win.outer_position(), win.outer_size()) {
+                    let state = app.state::<AppState>();
+                    let mut settings = state.settings.lock_or_recover();
+                    settings.window.widget = WindowGeometry {
+                        x: p.x,
+                        y: p.y,
+                        width: s.width,
+                        height: s.height,
+                    };
+                }
             }
             // 收起/展开的样式在动画结束后才切换，避免窗口还是大尺寸时先套上蓝色细线导致闪烁
             if let Some(e) = end_edge {
@@ -464,6 +576,18 @@ pub(crate) fn apply_widget_prefs(app: &AppHandle, prefs: &WidgetPrefs) {
     save_settings_file(app);
     if let Some(win) = app.get_webview_window("widget") {
         let _ = win.set_always_on_top(prefs.always_on_top);
+        if !prefs.edge_snap && !app.state::<AppState>().widget_anim.load(Ordering::Relaxed) {
+            if let (Ok(p), Ok(s)) = (win.outer_position(), win.outer_size()) {
+                let state = app.state::<AppState>();
+                let mut settings = state.settings.lock_or_recover();
+                settings.window.widget = WindowGeometry {
+                    x: p.x,
+                    y: p.y,
+                    width: s.width,
+                    height: s.height,
+                };
+            }
+        }
         if prefs.edge_snap {
             collapse_widget(app, &win);
         } else {
