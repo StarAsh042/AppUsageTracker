@@ -61,6 +61,8 @@ pub struct TrackerSettings {
     pub schema_version: u32,
     #[serde(default)]
     pub widget: WidgetPrefs,
+    #[serde(default)]
+    pub window: WindowPrefs,
 }
 
 fn default_true() -> bool {
@@ -115,6 +117,59 @@ impl Default for WidgetPrefs {
     }
 }
 
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct WindowPrefs {
+    pub main: WindowGeometry,
+    pub widget: WindowGeometry,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct WindowGeometry {
+    pub x: i32,
+    pub y: i32,
+    pub width: u32,
+    pub height: u32,
+}
+
+/// Resolve saved geometry against the current monitor layout.
+///
+/// `monitors` uses physical pixels and puts the primary monitor first.
+pub fn resolve_geometry(
+    saved: &WindowGeometry,
+    monitors: &[(i32, i32, u32, u32)],
+    default_size: (u32, u32),
+) -> WindowGeometry {
+    let valid = saved.width > 0
+        && saved.height > 0
+        && monitors.iter().any(|&(mx, my, mw, mh)| {
+            saved.x >= mx
+                && saved.x <= mx.saturating_add(mw as i32)
+                && saved.y >= my
+                && saved.y <= my.saturating_add(mh as i32)
+        });
+    if valid {
+        return saved.clone();
+    }
+
+    let (width, height) = default_size;
+    let Some(&(mx, my, mw, mh)) = monitors.first() else {
+        return WindowGeometry {
+            x: 0,
+            y: 0,
+            width,
+            height,
+        };
+    };
+    WindowGeometry {
+        x: mx.saturating_add((mw.saturating_sub(width) / 2) as i32).max(mx),
+        y: my.saturating_add((mh.saturating_sub(height) / 2) as i32).max(my),
+        width,
+        height,
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CategoryRuleDef {
     pub name: String,
@@ -153,6 +208,7 @@ impl Default for TrackerSettings {
             update_use_proxy: false,
             schema_version: 1,
             widget: Default::default(),
+            window: Default::default(),
         }
     }
 }
