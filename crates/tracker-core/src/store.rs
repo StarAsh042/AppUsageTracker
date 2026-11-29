@@ -10,10 +10,23 @@ pub struct SqliteStore {
 /// 先挪旁文件，避免旧页被带入随后新建的空库。任何一步挪不动就返回错误，
 /// 由调用者决定怎么退出。`stamp` 由调用者给，多次启动不会覆盖彼此的留档。
 pub fn quarantine_db(path: &str, stamp: &str) -> std::io::Result<std::path::PathBuf> {
-    // 红用例桩：先只算出留档路径，不挪文件。
-    let mut dest = std::path::PathBuf::from(path).into_os_string();
+    let main = std::path::PathBuf::from(path);
+    for suffix in ["-wal", "-shm"] {
+        let mut side = main.clone().into_os_string();
+        side.push(suffix);
+        let side = std::path::PathBuf::from(side);
+        if !side.exists() {
+            continue;
+        }
+        let mut dest = side.clone().into_os_string();
+        dest.push(format!(".corrupt-{stamp}"));
+        std::fs::rename(&side, std::path::PathBuf::from(dest))?;
+    }
+    let mut dest = main.clone().into_os_string();
     dest.push(format!(".corrupt-{stamp}"));
-    Ok(std::path::PathBuf::from(dest))
+    let dest = std::path::PathBuf::from(dest);
+    std::fs::rename(&main, &dest)?;
+    Ok(dest)
 }
 
 impl SqliteStore {

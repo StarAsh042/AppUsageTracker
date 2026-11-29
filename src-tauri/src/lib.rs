@@ -26,9 +26,11 @@ use std::sync::atomic::AtomicBool;
 use std::sync::Mutex;
 
 use chrono::Local;
+use rust_i18n::t;
 use tauri::tray::TrayIcon;
 use tauri::{AppHandle, Emitter, Manager};
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut, ShortcutState};
+use tauri_plugin_notification::NotificationExt;
 use tracker_core::aggregator::UsageAggregator;
 use tracker_core::category::CategoryResolver;
 use tracker_core::models::{DailyUsage, WebInterval};
@@ -154,8 +156,43 @@ pub fn run() {
                 settings.data_directory
             );
             std::fs::create_dir_all(&settings.data_directory)?;
-            let store = SqliteStore::open(&settings::db_path(&settings.data_directory))
-                .map_err(|e| AppError::new("db", format!("打开数据库失败: {e}")))?;
+            let db_path = settings::db_path(&settings.data_directory);
+            let store = match SqliteStore::open(&db_path) {
+                Ok(store) => store,
+                Err(first) => {
+                    log::error!("打开数据库失败: {first}");
+                    let stamp = Local::now().format("%Y%m%d_%H%M%S").to_string();
+                    match tracker_core::store::quarantine_db(&db_path, &stamp) {
+                        Ok(dest) => {
+                            log::error!(
+                                "已将损坏的数据库改名到 {}，继续用新库启动",
+                                dest.display()
+                            );
+                            let rebuilt = SqliteStore::open(&db_path).map_err(|e| {
+                                AppError::new("db", format!("重建数据库失败，已保留损坏文件: {e}"))
+                            })?;
+                            let _ = app
+                                .handle()
+                                .notification()
+                                .builder()
+                                .title(t!("数据库损坏"))
+                                .body(t!(
+                                    "「%{file}」无法打开，已改名保留，统计将继续写入新数据库。",
+                                    file = dest.file_name().unwrap_or_default().to_string_lossy()
+                                ))
+                                .show();
+                            rebuilt
+                        }
+                        Err(e) => {
+                            return Err(AppError::new(
+                                "db",
+                                format!("打开数据库失败，且无法改名留档 {db_path}: {e}"),
+                            )
+                            .into());
+                        }
+                    }
+                }
+            };
 
             // 排除名单 = 用户配置 + 自身（始终排除）
             let mut excluded: HashSet<String> =
