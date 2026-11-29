@@ -206,7 +206,7 @@ jobs:
       - name: Install matching Edge WebDriver
         shell: pwsh
         run: |
-          $key = 'HKLM:\SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\{56EB18F8-B008-4CBD-B6D2-8C97FE7E9062}'
+          $key = 'HKLM:\SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}'
           $version = (Get-ItemProperty $key -ErrorAction SilentlyContinue).pv
           if (-not $version) { throw 'Cannot determine WebView2 version from registry' }
           try {
