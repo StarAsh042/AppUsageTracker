@@ -141,15 +141,13 @@ pub fn resolve_geometry(
     monitors: &[(i32, i32, u32, u32)],
     default_size: (u32, u32),
 ) -> WindowGeometry {
-    let valid = saved.width > 0
-        && saved.height > 0
-        && monitors.iter().any(|&(mx, my, mw, mh)| {
-            saved.x >= mx
-                && saved.x <= mx.saturating_add(mw as i32)
-                && saved.y >= my
-                && saved.y <= my.saturating_add(mh as i32)
-        });
-    if valid {
+    let fits_on_a_monitor = monitors.iter().any(|&(mx, my, mw, mh)| {
+        saved.x >= mx
+            && saved.x <= mx.saturating_add(mw as i32)
+            && saved.y >= my
+            && saved.y <= my.saturating_add(mh as i32)
+    });
+    if saved.width > 0 && saved.height > 0 && fits_on_a_monitor {
         return saved.clone();
     }
 
@@ -162,9 +160,11 @@ pub fn resolve_geometry(
             height,
         };
     };
+    let x = mx.saturating_add((mw.saturating_sub(width) / 2) as i32).max(mx);
+    let y = my.saturating_add((mh.saturating_sub(height) / 2) as i32).max(my);
     WindowGeometry {
-        x: mx.saturating_add((mw.saturating_sub(width) / 2) as i32).max(mx),
-        y: my.saturating_add((mh.saturating_sub(height) / 2) as i32).max(my),
+        x,
+        y,
         width,
         height,
     }
@@ -534,4 +534,71 @@ fn default_category_rules() -> Vec<CategoryRuleDef> {
             ],
         ),
     ]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn geometry(x: i32, y: i32, width: u32, height: u32) -> WindowGeometry {
+        WindowGeometry {
+            x,
+            y,
+            width,
+            height,
+        }
+    }
+
+    fn assert_geometry(actual: &WindowGeometry, expected: &WindowGeometry) {
+        assert_eq!(actual.x, expected.x);
+        assert_eq!(actual.y, expected.y);
+        assert_eq!(actual.width, expected.width);
+        assert_eq!(actual.height, expected.height);
+    }
+
+    #[test]
+    fn 已接显示器内的窗口位置尺寸保持不变() {
+        let saved = geometry(120, 80, 900, 600);
+        let resolved = resolve_geometry(&saved, &[(0, 0, 1920, 1080)], (1080, 760));
+        assert_geometry(&resolved, &saved);
+    }
+
+    #[test]
+    fn 已拔显示器坐标回落到主屏中心() {
+        let saved = geometry(-1500, 300, 400, 300);
+        let monitors = [(0, 0, 1920, 1080)];
+        let resolved = resolve_geometry(&saved, &monitors, (1080, 760));
+        assert_geometry(&resolved, &geometry(420, 160, 1080, 760));
+    }
+
+    #[test]
+    fn 零尺寸窗口回落到主屏中心() {
+        let saved = geometry(200, 200, 0, 0);
+        let resolved = resolve_geometry(&saved, &[(0, 0, 1920, 1080)], (1080, 760));
+        assert_geometry(&resolved, &geometry(420, 160, 1080, 760));
+    }
+
+    #[test]
+    fn 窗口大于所有显示器时回落到主屏中心() {
+        let saved = geometry(-2200, 20, 4000, 3000);
+        let monitors = [(0, 0, 1920, 1080), (-1920, 0, 1920, 1080)];
+        let resolved = resolve_geometry(&saved, &monitors, (1080, 760));
+        assert_geometry(&resolved, &geometry(420, 160, 1080, 760));
+    }
+
+    #[test]
+    fn 第二块显示器内的窗口位置尺寸保持不变() {
+        let saved = geometry(2000, 200, 500, 400);
+        let monitors = [(0, 0, 1920, 1080), (1920, 0, 1920, 1080)];
+        let resolved = resolve_geometry(&saved, &monitors, (1080, 760));
+        assert_geometry(&resolved, &saved);
+    }
+
+    #[test]
+    fn 显示器右边界和下边界算作有效位置() {
+        let monitors = [(0, 0, 1920, 1080)];
+        let saved = geometry(1920, 1080, 400, 300);
+        let resolved = resolve_geometry(&saved, &monitors, (1080, 760));
+        assert_geometry(&resolved, &saved);
+    }
 }
