@@ -219,6 +219,7 @@ jobs:
           Expand-Archive edgedriver.zip -DestinationPath "$env:TEMP\msedgedriver" -Force
           "MSEDGE_DRIVER_PATH=$env:TEMP\msedgedriver\msedgedriver.exe" | Out-File -FilePath $env:GITHUB_ENV -Append
           "$env:TEMP\msedgedriver" | Out-File -FilePath $env:GITHUB_PATH -Append
+          "EDGEDRIVER_VERSION=$version" | Out-File -FilePath $env:GITHUB_ENV -Append
       - name: Run end-to-end smoke
         run: npm run test:e2e
       - name: Upload failure screenshot
