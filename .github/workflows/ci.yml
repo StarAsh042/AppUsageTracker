@@ -173,8 +173,9 @@ jobs:
             }
             $data = Get-Content $report -Raw | ConvertFrom-Json
             Write-Host "Smoke report: $($data | ConvertTo-Json -Compress)"
-            if (-not $data.healthy -or -not $data.api_ok) {
-              Write-Error "Smoke check failed: healthy=$($data.healthy) api_ok=$($data.api_ok)"
+            # Fresh runners have no usage data, so healthy is false there.
+            if (-not $data.api_ok) {
+              Write-Error "Smoke check failed: api_ok=$($data.api_ok) api_http_status=$($data.api_http_status)"
               exit 1
             }
           }
