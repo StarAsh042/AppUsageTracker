@@ -23,6 +23,18 @@ export interface WidgetPrefs {
   accent: string;
 }
 
+export interface WindowGeometry {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+export interface WindowPrefs {
+  main: WindowGeometry;
+  widget: WindowGeometry;
+}
+
 export interface AppDetail {
   app_key: string;
   display_name: string;
@@ -71,6 +83,7 @@ export interface TrackerSettings {
   update_use_proxy: boolean;
   schema_version: number;
   widget: WidgetPrefs;
+  window: WindowPrefs;
 }
 
 export interface LiveTopApp {

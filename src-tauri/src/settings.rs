@@ -348,6 +348,12 @@ pub(crate) fn save_settings(
         agg.apply_settings(settings.idle_threshold_seconds as f64, excluded);
     }
 
+    let current_window = {
+        let current = state.settings.lock_or_recover();
+        current.window.clone()
+    };
+    let mut settings = settings;
+    settings.window = current_window;
     *state.settings.lock_or_recover() = settings.clone();
     save_settings_file(&app);
     // 先重建 resolver 缓存，再通知前端，避免前端刷新时仍读到旧分类
