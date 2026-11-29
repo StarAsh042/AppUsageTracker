@@ -137,11 +137,56 @@ jobs:
       - name: Npm audit
         run: npm audit --omit=dev
 
+  smoke:
+    name: smoke (windows-2022)
+    runs-on: windows-2022
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          cache: npm
+      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec
+      - uses: Swatinem/rust-cache@e9d7b9f1e587218970671bac74e5511ed9506e6a
+      - name: Install frontend dependencies
+        run: npm ci
+      - name: Frontend build
+        run: npm run build
+      - name: Build smoke binary
+        run: npx tauri build --debug --no-bundle --no-sign
+      - name: Run smoke check
+        shell: pwsh
+        run: |
+          $exe = "target\debug\app-usage-tracker.exe"
+          $report = Join-Path $env:LOCALAPPDATA "AppUsageTracker\smoke-report.json"
+          if (Test-Path $report) { Remove-Item $report -Force }
+          $proc = Start-Process -FilePath $exe -ArgumentList "--smoke", "5" -PassThru
+          try {
+            $deadline = (Get-Date).AddSeconds(60)
+            while (-not (Test-Path $report) -and (Get-Date) -lt $deadline) {
+              Start-Sleep -Seconds 1
+            }
+            if (-not (Test-Path $report)) {
+              Write-Error "smoke-report.json was not written within 60 seconds"
+              exit 1
+            }
+            $data = Get-Content $report -Raw | ConvertFrom-Json
+            Write-Host "Smoke report: $($data | ConvertTo-Json -Compress)"
+            if (-not $data.healthy -or -not $data.api_ok) {
+              Write-Error "Smoke check failed: healthy=$($data.healthy) api_ok=$($data.api_ok)"
+              exit 1
+            }
+          }
+          finally {
+            if (-not $proc.HasExited) { Stop-Process -Id $proc.Id -Force }
+          }
+
   ci:
     name: ci
     runs-on: ubuntu-24.04
     timeout-minutes: 5
-    needs: [frontend, rust, tauri-build, cross-check, audit]
+    needs: [frontend, rust, tauri-build, cross-check, audit, smoke]
     steps:
       - name: Aggregate result
         run: echo "All CI jobs passed"
