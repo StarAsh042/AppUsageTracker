@@ -5,6 +5,17 @@ pub struct SqliteStore {
     conn: rusqlite::Connection,
 }
 
+/// 把打不开的数据库连同 WAL/SHM 旁文件改名留档。
+///
+/// 先挪旁文件，避免旧页被带入随后新建的空库。任何一步挪不动就返回错误，
+/// 由调用者决定怎么退出。`stamp` 由调用者给，多次启动不会覆盖彼此的留档。
+pub fn quarantine_db(path: &str, stamp: &str) -> std::io::Result<std::path::PathBuf> {
+    // 红用例桩：先只算出留档路径，不挪文件。
+    let mut dest = std::path::PathBuf::from(path).into_os_string();
+    dest.push(format!(".corrupt-{stamp}"));
+    Ok(std::path::PathBuf::from(dest))
+}
+
 impl SqliteStore {
     pub fn open(path: &str) -> Result<Self, rusqlite::Error> {
         let conn = rusqlite::Connection::open(path)?;
@@ -727,5 +738,90 @@ mod tests {
             1,
             "重试不能写出重复明细"
         );
+    }
+
+    fn temp_path(name: &str) -> std::path::PathBuf {
+        let path = std::env::temp_dir().join(format!(
+            "tracker_quarantine_{}_{}_{}",
+            std::process::id(),
+            name,
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let _ = std::fs::remove_file(&path);
+        path
+    }
+
+    #[test]
+    fn 损坏数据库改名留档后能重建并写入() {
+        let path = temp_path("garbage");
+        let text = path.to_string_lossy().to_string();
+        std::fs::write(&path, "not a sqlite database").unwrap();
+        assert!(SqliteStore::open(&text).is_err(), "垃圾内容必须打不开");
+
+        let dest = quarantine_db(&text, "TEST").unwrap();
+        assert_eq!(
+            std::fs::read_to_string(&dest).unwrap(),
+            "not a sqlite database",
+            "坏库原文必须留档"
+        );
+        assert!(!path.exists(), "主库应该已经让出路径");
+
+        let fresh = SqliteStore::open(&text).expect("改名后必须能建新库");
+        let row = DailyUsage {
+            usage_date: "2026-11-29".into(),
+            app_key: "a".into(),
+            process_name: "a".into(),
+            display_name: "A".into(),
+            exe_path: "a.exe".into(),
+            active_seconds: 12.0,
+        };
+        fresh
+            .save_daily_replace(std::slice::from_ref(&row))
+            .unwrap();
+        assert_eq!(
+            fresh.query_daily("2026-11-29", "2026-11-29").unwrap().len(),
+            1
+        );
+        std::fs::remove_file(&path).ok();
+        std::fs::remove_file(&dest).ok();
+    }
+
+    #[test]
+    fn 损坏数据库的_wal_与_shm_一起留档() {
+        let path = temp_path("sidecars");
+        let text = path.to_string_lossy().to_string();
+        std::fs::write(&path, "not a sqlite database").unwrap();
+        std::fs::write(format!("{text}-wal"), "wal").unwrap();
+        std::fs::write(format!("{text}-shm"), "shm").unwrap();
+
+        let dest = quarantine_db(&text, "TEST").unwrap();
+        assert!(dest.exists());
+        assert!(!std::path::PathBuf::from(format!("{text}-wal")).exists());
+        assert!(!std::path::PathBuf::from(format!("{text}-shm")).exists());
+        assert!(std::path::PathBuf::from(format!("{text}-wal.corrupt-TEST")).exists());
+        assert!(std::path::PathBuf::from(format!("{text}-shm.corrupt-TEST")).exists());
+        std::fs::remove_file(&path).ok();
+        std::fs::remove_file(&dest).ok();
+        std::fs::remove_file(format!("{text}-wal.corrupt-TEST")).ok();
+        std::fs::remove_file(format!("{text}-shm.corrupt-TEST")).ok();
+    }
+
+    #[test]
+    fn 留档目标被占用时明确报错() {
+        let path = temp_path("blocked");
+        let text = path.to_string_lossy().to_string();
+        std::fs::write(&path, "not a sqlite database").unwrap();
+        let dest = format!("{text}.corrupt-TEST");
+        std::fs::create_dir(&dest).unwrap();
+
+        assert!(quarantine_db(&text, "TEST").is_err());
+        assert!(std::fs::read_to_string(&path)
+            .unwrap()
+            .contains("not a sqlite"));
+        std::fs::remove_file(&path).ok();
+        std::fs::remove_dir(&dest).ok();
     }
 }
