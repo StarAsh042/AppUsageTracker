@@ -133,9 +133,7 @@ pub struct WindowGeometry {
     pub height: u32,
 }
 
-/// Resolve saved geometry against the current monitor layout.
-///
-/// `monitors` uses physical pixels and puts the primary monitor first.
+/// monitors 使用物理像素，主屏在首位。
 pub fn resolve_geometry(
     saved: &WindowGeometry,
     monitors: &[(i32, i32, u32, u32)],
