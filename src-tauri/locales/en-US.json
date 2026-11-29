@@ -31,6 +31,8 @@
   "已重置为默认设置，损坏的文件保留为 settings.json.corrupt。": "Reset to default settings. The damaged file is kept as settings.json.corrupt.",
   "设置保存失败": "Failed to Save Settings",
   "改动未能写入磁盘，请检查数据目录权限与磁盘空间。": "Changes could not be written to disk; check folder permissions and free space.",
+  "数据库损坏": "Database Damaged",
+  "「%{file}」无法打开，已改名保留，统计将继续写入新数据库。": "\"%{file}\" could not be opened. It was renamed and kept; tracking continues with a new database.",
   "加载中": "Loading…",
   "加载失败": "Failed to load",
   "重试": "Retry",
