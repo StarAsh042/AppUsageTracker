@@ -203,6 +203,22 @@ jobs:
         run: npx tauri build --debug --no-bundle --no-sign
       - name: Install tauri-driver
         run: cargo install tauri-driver --locked
+      - name: Install matching Edge WebDriver
+        shell: pwsh
+        run: |
+          $key = 'HKLM:\SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\{56EB18F8-B008-4CBD-B6D2-8C97FE7E9062}'
+          $version = (Get-ItemProperty $key -ErrorAction SilentlyContinue).pv
+          if (-not $version) { throw 'Cannot determine WebView2 version from registry' }
+          try {
+            Invoke-WebRequest "https://msedgedriver.microsoft.com/$version/edgedriver_win64.zip" -OutFile edgedriver.zip -UseBasicParsing
+          } catch {
+            $major = $version.Split('.')[0]
+            $latest = (Invoke-WebRequest "https://msedgedriver.microsoft.com/LATEST_RELEASE_$major" -UseBasicParsing).Content.Trim()
+            Invoke-WebRequest "https://msedgedriver.microsoft.com/$latest/edgedriver_win64.zip" -OutFile edgedriver.zip -UseBasicParsing
+          }
+          Expand-Archive edgedriver.zip -DestinationPath "$env:TEMP\msedgedriver" -Force
+          "MSEDGE_DRIVER_PATH=$env:TEMP\msedgedriver\msedgedriver.exe" | Out-File -FilePath $env:GITHUB_ENV -Append
+          "$env:TEMP\msedgedriver" | Out-File -FilePath $env:GITHUB_PATH -Append
       - name: Run end-to-end smoke
         run: npm run test:e2e
       - name: Upload failure screenshot
