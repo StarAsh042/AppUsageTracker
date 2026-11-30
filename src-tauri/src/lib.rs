@@ -31,7 +31,7 @@ use std::time::Duration;
 use chrono::Local;
 use rust_i18n::t;
 use tauri::tray::TrayIcon;
-use tauri::{AppHandle, Emitter, Manager};
+use tauri::{AppHandle, Emitter, Manager, RunEvent};
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut, ShortcutState};
 use tauri_plugin_notification::NotificationExt;
 use tracker_core::aggregator::UsageAggregator;
@@ -485,8 +485,43 @@ pub fn run() {
             monitor::spawn_monitor(handle.clone());
             Ok(())
         })
-        .run(tauri::generate_context!())
-        .expect("error while running tauri application");
+        .build(tauri::generate_context!())
+        .expect("error while building tauri application")
+        .run(|app, event| {
+            if matches!(event, RunEvent::Exit) {
+                if let Some(w) = app.get_webview_window("main") {
+                    if let (Ok(p), Ok(s)) = (w.outer_position(), w.outer_size()) {
+                        let state = app.state::<AppState>();
+                        let mut settings = state.settings.lock_or_recover();
+                        settings.window.main = tracker_core::settings::WindowGeometry {
+                            x: p.x,
+                            y: p.y,
+                            width: s.width,
+                            height: s.height,
+                        };
+                    }
+                }
+                if let Some(w) = app.get_webview_window("widget") {
+                    let expanded = !app
+                        .state::<AppState>()
+                        .widget_anim
+                        .load(std::sync::atomic::Ordering::Relaxed);
+                    if expanded {
+                        if let (Ok(p), Ok(s)) = (w.outer_position(), w.outer_size()) {
+                            let state = app.state::<AppState>();
+                            let mut settings = state.settings.lock_or_recover();
+                            settings.window.widget = tracker_core::settings::WindowGeometry {
+                                x: p.x,
+                                y: p.y,
+                                width: s.width,
+                                height: s.height,
+                            };
+                        }
+                    }
+                }
+                settings::save_settings_file(app);
+            }
+        });
 }
 
 /// 这次按下的快捷键是否就是设置里这个组合。
