@@ -77,6 +77,10 @@
       <input type="number" min="30" max="3650" bind:value={settings.retention_days} />
     </label>
     <label>
+      <span>{t('备份保留份数')}</span>
+      <input type="number" min="1" max="100" bind:value={settings.backup_keep} />
+    </label>
+    <label>
       <span>{t('每日活跃目标')}</span>
       <input type="number" min="0" max="1440" bind:value={settings.daily_goal_minutes} />
     </label>

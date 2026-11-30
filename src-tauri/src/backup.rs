@@ -40,7 +40,10 @@ fn backups_dir(data_dir: &str) -> std::path::PathBuf {
 #[tauri::command]
 pub(crate) fn export_backup_json(app: AppHandle) -> Result<String, AppError> {
     let state = app.state::<AppState>();
-    let data_dir = state.settings.lock_or_recover().data_directory.clone();
+    let (data_dir, keep) = {
+        let settings = state.settings.lock_or_recover();
+        (settings.data_directory.clone(), settings.backup_keep)
+    };
     let (daily, intervals, states, titles, web) = {
         let st = state.store.lock_or_recover();
         (
@@ -72,6 +75,9 @@ pub(crate) fn export_backup_json(app: AppHandle) -> Result<String, AppError> {
         web,
     };
     std::fs::write(&path, serde_json::to_string(&file)?)?;
+    // 先落盘再修剪：写失败就直接返回，老的几份一份都不动。
+    let keep = (keep as usize).min(tracker_core::settings::MAX_BACKUP_KEEP as usize);
+    prune_old_backups(&dir, keep);
     Ok(path.to_string_lossy().to_string())
 }
 
@@ -226,6 +232,60 @@ pub(crate) fn import_backup_json(app: AppHandle) -> Result<String, AppError> {
     apply_backup(&app, &text, &label)
 }
 
+/// 只认导出时写出的 `backup_YYYYmmdd_HHMMSS.json`，避免误删目录里别的东西。
+fn is_backup_file_name(name: &str) -> bool {
+    let Some(stem) = name.strip_suffix(".json") else {
+        return false;
+    };
+    let Some(stamp) = stem.strip_prefix("backup_") else {
+        return false;
+    };
+    stamp.len() == 15
+        && stamp.chars().enumerate().all(
+            |(i, c)| {
+                if i == 8 {
+                    c == '_'
+                } else {
+                    c.is_ascii_digit()
+                }
+            },
+        )
+}
+
+/// 按文件名时间戳由新到旧排列备份名。时间戳等长且字段对齐，字符串序即时间序。
+fn sorted_backup_names(dir: &std::path::Path) -> Vec<String> {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return vec![];
+    };
+    let mut names: Vec<String> = entries
+        .filter_map(|e| e.ok())
+        .map(|e| e.file_name().to_string_lossy().to_string())
+        .filter(|n| is_backup_file_name(n))
+        .collect();
+    names.sort();
+    names.reverse();
+    names
+}
+
+/// 只保留最近 `keep` 份备份，更早的删除并逐个记日志。返回被删掉的文件名。
+///
+/// 与写备份分开是为了能单独测：写失败时不该动老备份，删错文件也不该由导出来承担。
+fn prune_old_backups(dir: &std::path::Path, keep: usize) -> Vec<String> {
+    if keep == 0 {
+        return vec![];
+    }
+    let names = sorted_backup_names(dir);
+    let doomed: Vec<String> = names.into_iter().skip(keep).collect();
+    for name in &doomed {
+        let path = dir.join(name);
+        match std::fs::remove_file(&path) {
+            Ok(()) => log::info!("已删除超出保留份数的旧备份 {}", name),
+            Err(e) => log::warn!("删除旧备份 {} 失败：{}", name, e),
+        }
+    }
+    doomed
+}
+
 #[tauri::command]
 pub(crate) fn list_backups(app: AppHandle) -> Vec<String> {
     let state = app.state::<AppState>();
@@ -251,6 +311,96 @@ mod tests {
         format!(
             r#"{{"version":{version},"exported_at":"2026-01-01 00:00:00","daily":[{{"usage_date":"2026-01-01","app_key":"c:/a.exe","process_name":"a","display_name":"A","exe_path":"C:/a.exe","active_seconds":12.5}}],"intervals":[],"states":[],"titles":[],"web":[]}}"#
         )
+    }
+
+    /// 造一个只有备份文件的临时目录，用完即删。
+    fn temp_backup_dir(tag: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("aut-prune-{}-{}", tag, std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("应能建临时目录");
+        dir
+    }
+
+    fn touch(dir: &std::path::Path, name: &str) {
+        std::fs::write(dir.join(name), b"{}").expect("应能写占位文件");
+    }
+
+    #[test]
+    fn 只认导出写出的备份名() {
+        assert!(is_backup_file_name("backup_20260101_120000.json"));
+        assert!(
+            !is_backup_file_name("backup_20260101_12000.json"),
+            "位数不对"
+        );
+        assert!(
+            !is_backup_file_name("backup_2026010a_120000.json"),
+            "非数字"
+        );
+        assert!(
+            !is_backup_file_name("notes_20260101_120000.json"),
+            "前缀不符"
+        );
+        assert!(
+            !is_backup_file_name("backup_20260101_120000.txt"),
+            "后缀不符"
+        );
+    }
+
+    #[test]
+    fn 超出保留份数时删掉最旧的一份() {
+        let dir = temp_backup_dir("keep");
+        let keep = 10usize;
+        for i in 1..=keep {
+            touch(&dir, &format!("backup_202601{:02}_120000.json", i));
+        }
+        assert_eq!(sorted_backup_names(&dir).len(), keep, "先放满 N 份");
+        // 第 11 份：最旧的 20260101 应被删掉。
+        touch(&dir, "backup_20260111_120000.json");
+        let removed = prune_old_backups(&dir, keep);
+        assert_eq!(removed, vec!["backup_20260101_120000.json".to_string()]);
+        let left = sorted_backup_names(&dir);
+        assert_eq!(left.len(), keep, "应只剩 10 份");
+        assert!(
+            !left.iter().any(|n| n == "backup_20260101_120000.json"),
+            "最旧的应被删掉"
+        );
+        assert_eq!(left[0], "backup_20260111_120000.json", "最新的排最前");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn 目录里混着别的文件不会被删() {
+        let dir = temp_backup_dir("mixed");
+        for i in 1..=3 {
+            touch(&dir, &format!("backup_202602{:02}_120000.json", i));
+        }
+        touch(&dir, "readme.txt");
+        touch(&dir, "backup_notes.json");
+        let removed = prune_old_backups(&dir, 1);
+        assert_eq!(removed.len(), 2, "只删两份旧备份");
+        assert!(dir.join("readme.txt").exists(), "非备份文件应保留");
+        assert!(dir.join("backup_notes.json").exists(), "名字不符的应保留");
+        assert_eq!(sorted_backup_names(&dir).len(), 1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn 份数不够时不删任何东西() {
+        let dir = temp_backup_dir("under");
+        touch(&dir, "backup_20260301_120000.json");
+        touch(&dir, "backup_20260302_120000.json");
+        assert!(prune_old_backups(&dir, 10).is_empty(), "不足 10 份不应删");
+        assert_eq!(sorted_backup_names(&dir).len(), 2);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn 零份视为关闭修剪而不是清空全部() {
+        let dir = temp_backup_dir("zero");
+        touch(&dir, "backup_20260401_120000.json");
+        assert!(prune_old_backups(&dir, 0).is_empty());
+        assert_eq!(sorted_backup_names(&dir).len(), 1, "0 份不该清空目录");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
