@@ -37,6 +37,7 @@ const settings: TrackerSettings = {
   theme: 'dark',
   rest_reminder_minutes: 0,
   retention_days: 365,
+  backup_keep: 10,
   show_floating_widget: false,
   category_daily_limit_minutes: {},
   app_category_overrides: {},
@@ -58,6 +59,7 @@ const settings: TrackerSettings = {
   update_use_proxy: false,
   schema_version: 1,
   widget: { always_on_top: false, locked: false, edge_snap: true, compact: false, opacity: 0.95, accent: 'blue' },
+  window: { main: { x: 0, y: 0, width: 0, height: 0 }, widget: { x: 0, y: 0, width: 0, height: 0 } },
 };
 
 // 没开 vitest globals，@testing-library 的自动清理不会注册，得自己卸掉上一个用例的 DOM。

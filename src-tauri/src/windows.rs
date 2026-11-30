@@ -7,8 +7,10 @@
 use std::sync::atomic::Ordering;
 
 use tauri::menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem, Submenu};
-use tauri::{AppHandle, Emitter, Manager, PhysicalPosition, WebviewWindow, WindowEvent};
-use tracker_core::settings::WidgetPrefs;
+use tauri::{
+    AppHandle, Emitter, Manager, PhysicalPosition, PhysicalSize, WebviewWindow, WindowEvent,
+};
+use tracker_core::settings::{resolve_geometry, WidgetPrefs, WindowGeometry};
 
 use crate::error::AppError;
 use crate::settings::{save_settings_file, set_widget_visible};
@@ -24,6 +26,51 @@ pub(crate) const WIDGET_LINE_V: (f64, f64) = (4.0, 160.0);
 
 /// 悬浮窗尺寸动画代数（新动画使旧动画失效）。
 static ANIM_GEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+fn is_expanded_widget_size(outer_size: (u32, u32), scale_factor: f64, compact: bool) -> bool {
+    let (ew, eh) = if compact {
+        WIDGET_COMPACT
+    } else {
+        WIDGET_NORMAL
+    };
+    (outer_size.0 as f64 - ew * scale_factor).abs() < 8.0
+        && (outer_size.1 as f64 - eh * scale_factor).abs() < 8.0
+}
+
+fn current_monitors(app: &AppHandle) -> Vec<(i32, i32, u32, u32)> {
+    let mut monitors: Vec<(i32, i32, u32, u32)> = app
+        .available_monitors()
+        .ok()
+        .map(|list| {
+            list.into_iter()
+                .map(|m| {
+                    let p = m.position();
+                    let s = m.size();
+                    (p.x, p.y, s.width, s.height)
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    if monitors.is_empty() {
+        if let Ok(Some(m)) = app.primary_monitor() {
+            let p = m.position();
+            let s = m.size();
+            monitors.push((p.x, p.y, s.width, s.height));
+        }
+    }
+    monitors
+}
+
+fn record_window_geometry(app: &AppHandle, geometry: WindowGeometry, save: bool) {
+    {
+        let state = app.state::<AppState>();
+        let mut settings = state.settings.lock_or_recover();
+        settings.window.main = geometry;
+    }
+    if save {
+        save_settings_file(app);
+    }
+}
 
 /// 悬浮窗双击切换主界面（前端调用）。
 #[tauri::command]
@@ -55,15 +102,53 @@ pub(crate) fn setup_main_window(app: &AppHandle) {
         if !apply_system_backdrop(&w, false) {
             let _ = window_vibrancy::apply_acrylic(&w, Some((24, 26, 33, 90)));
         }
+        let saved = {
+            let state = app.state::<AppState>();
+            let settings = state.settings.lock_or_recover();
+            settings.window.main.clone()
+        };
+        if saved.width > 0 && saved.height > 0 {
+            let geometry = resolve_geometry(&saved, &current_monitors(app), (1080, 760));
+            let _ = w.set_position(PhysicalPosition::new(geometry.x, geometry.y));
+            let _ = w.set_size(PhysicalSize::new(geometry.width, geometry.height));
+        }
         let h = app.clone();
-        w.on_window_event(move |e| {
-            // 关闭 = 隐藏到托盘
-            if let WindowEvent::CloseRequested { api, .. } = e {
+        w.on_window_event(move |e| match e {
+            WindowEvent::Moved(_) | WindowEvent::Resized(_) => {
+                if let Some(m) = h.get_webview_window("main") {
+                    if let (Ok(p), Ok(s)) = (m.outer_position(), m.outer_size()) {
+                        record_window_geometry(
+                            &h,
+                            WindowGeometry {
+                                x: p.x,
+                                y: p.y,
+                                width: s.width,
+                                height: s.height,
+                            },
+                            false,
+                        );
+                    }
+                }
+            }
+            WindowEvent::CloseRequested { api, .. } => {
                 api.prevent_close();
                 if let Some(m) = h.get_webview_window("main") {
+                    if let (Ok(p), Ok(s)) = (m.outer_position(), m.outer_size()) {
+                        record_window_geometry(
+                            &h,
+                            WindowGeometry {
+                                x: p.x,
+                                y: p.y,
+                                width: s.width,
+                                height: s.height,
+                            },
+                            true,
+                        );
+                    }
                     let _ = m.hide();
                 }
             }
+            _ => {}
         });
     }
 }
@@ -81,6 +166,20 @@ pub(crate) fn create_widget_window(app: &AppHandle) -> tauri::Result<()> {
     } else {
         WIDGET_NORMAL
     };
+    let saved_widget = {
+        let state = app.state::<AppState>();
+        let settings = state.settings.lock_or_recover();
+        settings.window.widget.clone()
+    };
+    let restored_widget = if saved_widget.width > 0 && saved_widget.height > 0 {
+        Some(resolve_geometry(
+            &saved_widget,
+            &current_monitors(app),
+            (w as u32, h as u32),
+        ))
+    } else {
+        None
+    };
     // 窗口的固定属性（标题、透明、无边框、不占任务栏、无阴影、初始位置 12,12）
     // 声明在 tauri.conf.json 的 app.windows 里，且 create=false —— 启动时不自动建窗，
     // 由这里按需 from_config 建。配置里表达不了的只有随偏好变化的尺寸与置顶，
@@ -92,10 +191,14 @@ pub(crate) fn create_widget_window(app: &AppHandle) -> tauri::Result<()> {
         .iter()
         .find(|c| c.label == "widget")
         .ok_or(tauri::Error::WindowNotFound)?;
-    let win = tauri::WebviewWindowBuilder::from_config(app, config)?
+    let builder = tauri::WebviewWindowBuilder::from_config(app, config)?
         .inner_size(w, h)
-        .always_on_top(prefs.always_on_top)
-        .build()?;
+        .always_on_top(prefs.always_on_top);
+    let win = builder.build()?;
+    if let Some(g) = &restored_widget {
+        let _ = win.set_position(PhysicalPosition::new(g.x, g.y));
+        let _ = win.set_size(PhysicalSize::new(g.width, g.height));
+    }
     // Win11 Mica 常显背板（失焦也保持磨砂，不再只在点击时透明）；旧系统退回 legacy 亚克力
     if !apply_system_backdrop(&win, false)
         && window_vibrancy::apply_acrylic(&win, Some(accent_tint(&prefs.accent))).is_err()
@@ -188,22 +291,18 @@ pub(crate) fn setup_widget_clamp(app: &AppHandle) {
                 // 展开态且非动画中才记录锚点（动画中途的位置会污染锚点）
                 if let (Ok(p), Ok(s)) = (w.outer_position(), w.outer_size()) {
                     let st = h.state::<AppState>();
-                    let (ew, eh) = {
-                        let settings = st.settings.lock_or_recover();
-                        let (lw, lh) = if settings.widget.compact {
-                            WIDGET_COMPACT
-                        } else {
-                            WIDGET_NORMAL
-                        };
-                        (lw, lh)
-                    };
+                    let compact = st.settings.lock_or_recover().widget.compact;
                     let sf = w.scale_factor().unwrap_or(1.0);
                     let animating = st.widget_anim.load(Ordering::Relaxed);
-                    if !animating
-                        && (s.width as f64 - ew * sf).abs() < 8.0
-                        && (s.height as f64 - eh * sf).abs() < 8.0
-                    {
+                    if !animating && is_expanded_widget_size((s.width, s.height), sf, compact) {
                         *st.widget_anchor.lock_or_recover() = (p.x, p.y);
+                        let mut settings = st.settings.lock_or_recover();
+                        settings.window.widget = WindowGeometry {
+                            x: p.x,
+                            y: p.y,
+                            width: s.width,
+                            height: s.height,
+                        };
                     }
                 }
             }
@@ -437,6 +536,22 @@ pub(crate) fn animate_window(
             let _ = win.set_position(PhysicalPosition::new(to.0 as i32, to.1 as i32));
             if let Some((ax, ay)) = end_anchor {
                 *app.state::<AppState>().widget_anchor.lock_or_recover() = (ax, ay);
+                if let (Ok(p), Ok(s), Ok(sf)) =
+                    (win.outer_position(), win.outer_size(), win.scale_factor())
+                {
+                    let state = app.state::<AppState>();
+                    let compact = state.settings.lock_or_recover().widget.compact;
+                    if is_expanded_widget_size((s.width, s.height), sf, compact) {
+                        let state = app.state::<AppState>();
+                        let mut settings = state.settings.lock_or_recover();
+                        settings.window.widget = WindowGeometry {
+                            x: p.x,
+                            y: p.y,
+                            width: s.width,
+                            height: s.height,
+                        };
+                    }
+                }
             }
             // 收起/展开的样式在动画结束后才切换，避免窗口还是大尺寸时先套上蓝色细线导致闪烁
             if let Some(e) = end_edge {
@@ -464,6 +579,18 @@ pub(crate) fn apply_widget_prefs(app: &AppHandle, prefs: &WidgetPrefs) {
     save_settings_file(app);
     if let Some(win) = app.get_webview_window("widget") {
         let _ = win.set_always_on_top(prefs.always_on_top);
+        if !prefs.edge_snap && !app.state::<AppState>().widget_anim.load(Ordering::Relaxed) {
+            if let (Ok(p), Ok(s)) = (win.outer_position(), win.outer_size()) {
+                let state = app.state::<AppState>();
+                let mut settings = state.settings.lock_or_recover();
+                settings.window.widget = WindowGeometry {
+                    x: p.x,
+                    y: p.y,
+                    width: s.width,
+                    height: s.height,
+                };
+            }
+        }
         if prefs.edge_snap {
             collapse_widget(app, &win);
         } else {
@@ -625,6 +752,20 @@ mod tests {
 
     fn target(anchor: (i32, i32)) -> Option<(&'static str, i32, i32, f64, f64)> {
         collapse_target(MON_POS, MON_SIZE, anchor, 1.0, false)
+    }
+
+    #[test]
+    fn 收起后的细线尺寸不算展开态几何() {
+        assert!(!is_expanded_widget_size((4, 160), 1.0, false));
+        assert!(!is_expanded_widget_size((160, 4), 1.0, false));
+        assert!(is_expanded_widget_size((300, 216), 1.0, false));
+        assert!(is_expanded_widget_size((200, 76), 1.0, true));
+    }
+
+    #[test]
+    fn 缩放屏上的展开态尺寸按物理像素判断() {
+        assert!(is_expanded_widget_size((600, 432), 2.0, false));
+        assert!(!is_expanded_widget_size((300, 216), 2.0, false));
     }
 
     #[test]

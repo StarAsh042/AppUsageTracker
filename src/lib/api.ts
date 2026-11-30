@@ -23,6 +23,18 @@ export interface WidgetPrefs {
   accent: string;
 }
 
+export interface WindowGeometry {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+export interface WindowPrefs {
+  main: WindowGeometry;
+  widget: WindowGeometry;
+}
+
 export interface AppDetail {
   app_key: string;
   display_name: string;
@@ -50,6 +62,7 @@ export interface TrackerSettings {
   theme: string;
   rest_reminder_minutes: number;
   retention_days: number;
+  backup_keep: number;
   show_floating_widget: boolean;
   category_daily_limit_minutes: Record<string, number>;
   app_category_overrides: Record<string, string>;
@@ -71,6 +84,7 @@ export interface TrackerSettings {
   update_use_proxy: boolean;
   schema_version: number;
   widget: WidgetPrefs;
+  window: WindowPrefs;
 }
 
 export interface LiveTopApp {

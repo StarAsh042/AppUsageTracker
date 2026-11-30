@@ -20,7 +20,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
       - uses: actions/setup-node@v5
         with:
           node-version: 22
@@ -43,7 +43,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
       - name: Linux dependencies
         run: |
           export DEBIAN_FRONTEND=noninteractive
@@ -69,7 +69,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
       - name: Linux dependencies
         run: |
           export DEBIAN_FRONTEND=noninteractive
@@ -104,7 +104,7 @@ jobs:
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
       - uses: actions/setup-node@v5
         with:
           node-version: 22
@@ -122,10 +122,8 @@ jobs:
     name: audit
     runs-on: ubuntu-24.04
     timeout-minutes: 15
-    # 先跑一周收集告警，输出干净了再删掉这一行，并把 audit 加进 ci 的 needs。
-    continue-on-error: true
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
       - uses: actions/setup-node@v5
         with:
           node-version: 22
@@ -139,11 +137,110 @@ jobs:
       - name: Npm audit
         run: npm audit --omit=dev
 
+  smoke:
+    name: smoke (windows-2022)
+    runs-on: windows-2022
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          cache: npm
+      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec
+      - uses: Swatinem/rust-cache@e9d7b9f1e587218970671bac74e5511ed9506e6a
+      - name: Install frontend dependencies
+        run: npm ci
+      - name: Frontend build
+        run: npm run build
+      - name: Build smoke binary
+        run: npx tauri build --debug --no-bundle --no-sign
+      - name: Run smoke check
+        shell: pwsh
+        run: |
+          $exe = "target\debug\app-usage-tracker.exe"
+          $report = Join-Path $env:LOCALAPPDATA "AppUsageTracker\smoke-report.json"
+          if (Test-Path $report) { Remove-Item $report -Force }
+          $proc = Start-Process -FilePath $exe -ArgumentList "--smoke", "5" -PassThru
+          try {
+            $deadline = (Get-Date).AddSeconds(60)
+            while (-not (Test-Path $report) -and (Get-Date) -lt $deadline) {
+              Start-Sleep -Seconds 1
+            }
+            if (-not (Test-Path $report)) {
+              Write-Error "smoke-report.json was not written within 60 seconds"
+              exit 1
+            }
+            $data = Get-Content $report -Raw | ConvertFrom-Json
+            Write-Host "Smoke report: $($data | ConvertTo-Json -Compress)"
+            # Fresh runners have no usage data, so healthy is false there.
+            if (-not $data.api_ok) {
+              Write-Error "Smoke check failed: api_ok=$($data.api_ok) api_http_status=$($data.api_http_status)"
+              exit 1
+            }
+          }
+          finally {
+            if (-not $proc.HasExited) { Stop-Process -Id $proc.Id -Force }
+          }
+
+  e2e:
+    name: e2e (windows-2022)
+    runs-on: windows-2022
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          cache: npm
+      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec
+      - uses: Swatinem/rust-cache@e9d7b9f1e587218970671bac74e5511ed9506e6a
+      - name: Install frontend dependencies
+        run: npm ci
+      - name: Frontend build
+        run: npm run build
+      - name: Build debug binary
+        run: npx tauri build --debug --no-bundle --no-sign
+      - name: Install tauri-driver
+        run: cargo install tauri-driver --locked
+      - name: Install matching Edge WebDriver
+        shell: pwsh
+        run: |
+          $key = 'HKLM:\SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}'
+          $version = (Get-ItemProperty $key -ErrorAction SilentlyContinue).pv
+          if (-not $version) { throw 'Cannot determine WebView2 version from registry' }
+          try {
+            Invoke-WebRequest "https://msedgedriver.microsoft.com/$version/edgedriver_win64.zip" -OutFile edgedriver.zip -UseBasicParsing
+          } catch {
+            $major = $version.Split('.')[0]
+            $latest = (Invoke-WebRequest "https://msedgedriver.microsoft.com/LATEST_RELEASE_$major" -UseBasicParsing).Content.Trim()
+            Invoke-WebRequest "https://msedgedriver.microsoft.com/$latest/edgedriver_win64.zip" -OutFile edgedriver.zip -UseBasicParsing
+          }
+          Expand-Archive edgedriver.zip -DestinationPath "$env:TEMP\msedgedriver" -Force
+          "MSEDGE_DRIVER_PATH=$env:TEMP\msedgedriver\msedgedriver.exe" | Out-File -FilePath $env:GITHUB_ENV -Append
+          "$env:TEMP\msedgedriver" | Out-File -FilePath $env:GITHUB_PATH -Append
+          "EDGEDRIVER_VERSION=$version" | Out-File -FilePath $env:GITHUB_ENV -Append
+      - name: Run end-to-end smoke
+        run: npm run test:e2e
+      - name: Upload failure screenshot
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: e2e-screenshot
+          path: e2e/screenshots/
+          if-no-files-found: ignore
+      - name: Stop leftover app
+        if: always()
+        shell: pwsh
+        run: |
+          $p = Get-Process app-usage-tracker -ErrorAction SilentlyContinue
+          if ($p) { Stop-Process -Id $p.Id -Force }
+
   ci:
     name: ci
     runs-on: ubuntu-24.04
     timeout-minutes: 5
-    needs: [frontend, rust, tauri-build, cross-check]
+    needs: [frontend, rust, tauri-build, cross-check, audit, smoke, e2e]
     steps:
       - name: Aggregate result
         run: echo "All CI jobs passed"

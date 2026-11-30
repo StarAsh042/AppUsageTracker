@@ -22,13 +22,18 @@ mod windows;
 rust_i18n::i18n!("locales", fallback = "zh-CN");
 
 use std::collections::HashSet;
+use std::io::{Read, Write};
+use std::net::{TcpStream, ToSocketAddrs};
 use std::sync::atomic::AtomicBool;
 use std::sync::Mutex;
+use std::time::Duration;
 
 use chrono::Local;
+use rust_i18n::t;
 use tauri::tray::TrayIcon;
-use tauri::{AppHandle, Emitter, Manager};
+use tauri::{AppHandle, Emitter, Manager, RunEvent};
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut, ShortcutState};
+use tauri_plugin_notification::NotificationExt;
 use tracker_core::aggregator::UsageAggregator;
 use tracker_core::category::CategoryResolver;
 use tracker_core::models::{DailyUsage, WebInterval};
@@ -37,6 +42,128 @@ use tracker_core::store::SqliteStore;
 
 use crate::error::AppError;
 use crate::sync::MutexExt;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct ApiProbe {
+    http_status: Option<u16>,
+    ok: bool,
+}
+
+fn probe_api(enabled: bool, port: u16) -> ApiProbe {
+    if !enabled {
+        return ApiProbe {
+            http_status: None,
+            ok: false,
+        };
+    }
+
+    let addr = match format!("127.0.0.1:{port}").to_socket_addrs() {
+        Ok(mut addrs) => match addrs.next() {
+            Some(addr) => addr,
+            None => {
+                return ApiProbe {
+                    http_status: None,
+                    ok: false,
+                }
+            }
+        },
+        Err(e) => {
+            log::warn!("smoke api 地址解析失败: {e}");
+            return ApiProbe {
+                http_status: None,
+                ok: false,
+            };
+        }
+    };
+    let mut stream = match TcpStream::connect_timeout(&addr, Duration::from_secs(1)) {
+        Ok(stream) => stream,
+        Err(e) => {
+            log::warn!("smoke api 连接失败({addr}): {e}");
+            return ApiProbe {
+                http_status: None,
+                ok: false,
+            };
+        }
+    };
+    if let Err(e) = stream.set_read_timeout(Some(Duration::from_secs(2))) {
+        log::warn!("smoke api 设置读超时失败: {e}");
+        return ApiProbe {
+            http_status: None,
+            ok: false,
+        };
+    }
+    if let Err(e) = stream.set_write_timeout(Some(Duration::from_secs(2))) {
+        log::warn!("smoke api 设置写超时失败: {e}");
+        return ApiProbe {
+            http_status: None,
+            ok: false,
+        };
+    }
+
+    let request = b"GET /api/version HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n";
+    if let Err(e) = stream.write_all(request) {
+        log::warn!("smoke api 请求发送失败: {e}");
+        return ApiProbe {
+            http_status: None,
+            ok: false,
+        };
+    }
+
+    let mut buffer = [0u8; 512];
+    let read = match stream.read(&mut buffer) {
+        Ok(n) => n,
+        Err(e) => {
+            log::warn!("smoke api 读取响应失败: {e}");
+            return ApiProbe {
+                http_status: None,
+                ok: false,
+            };
+        }
+    };
+    if read == 0 {
+        log::warn!("smoke api 响应为空");
+        return ApiProbe {
+            http_status: None,
+            ok: false,
+        };
+    }
+    if read == buffer.len() {
+        log::warn!("smoke api 首行超过读取缓冲");
+        return ApiProbe {
+            http_status: None,
+            ok: false,
+        };
+    }
+
+    let text = String::from_utf8_lossy(&buffer[..read]);
+    let status = match text.lines().next().and_then(parse_http_status) {
+        Some(status) => status,
+        None => {
+            log::warn!("smoke api 首行无法解析: {:?}", text.lines().next());
+            return ApiProbe {
+                http_status: None,
+                ok: false,
+            };
+        }
+    };
+    let ok = (200..300).contains(&status);
+    if !ok {
+        log::warn!("smoke api 返回非 2xx 状态: {status}");
+    }
+    ApiProbe {
+        http_status: Some(status),
+        ok,
+    }
+}
+
+fn parse_http_status(line: &str) -> Option<u16> {
+    let mut parts = line.split_whitespace();
+    let version = parts.next()?;
+    if version != "HTTP/1.0" && version != "HTTP/1.1" {
+        return None;
+    }
+    parts.next()?.parse().ok()
+}
 
 /// 全局应用状态（Tauri managed state）。
 struct AppState {
@@ -142,16 +269,55 @@ pub fn run() {
             backup::restore_backup_content,
         ])
         .setup(|app| {
-            let (settings, load_event) = settings::load_settings();
+            let (settings, load_event, load_issues) = settings::load_settings();
             logging::init(&settings.data_directory);
+            // 读盘失败发生在日志就绪之前，攒到这里一起写，否则这些线索会消失。
+            for issue in &load_issues {
+                log::warn!("{issue}");
+            }
             log::info!(
                 "启动 v{}，数据目录 {}",
                 env!("CARGO_PKG_VERSION"),
                 settings.data_directory
             );
             std::fs::create_dir_all(&settings.data_directory)?;
-            let store = SqliteStore::open(&settings::db_path(&settings.data_directory))
-                .map_err(|e| AppError::new("db", format!("打开数据库失败: {e}")))?;
+            let db_path = settings::db_path(&settings.data_directory);
+            let store = match SqliteStore::open(&db_path) {
+                Ok(store) => store,
+                Err(first) => {
+                    log::error!("打开数据库失败: {first}");
+                    let stamp = Local::now().format("%Y%m%d_%H%M%S").to_string();
+                    match tracker_core::store::quarantine_db(&db_path, &stamp) {
+                        Ok(dest) => {
+                            log::error!(
+                                "已将损坏的数据库改名到 {}，继续用新库启动",
+                                dest.display()
+                            );
+                            let rebuilt = SqliteStore::open(&db_path).map_err(|e| {
+                                AppError::new("db", format!("重建数据库失败，已保留损坏文件: {e}"))
+                            })?;
+                            let _ = app
+                                .handle()
+                                .notification()
+                                .builder()
+                                .title(t!("数据库损坏"))
+                                .body(t!(
+                                    "「%{file}」无法打开，已改名保留，统计将继续写入新数据库。",
+                                    file = dest.file_name().unwrap_or_default().to_string_lossy()
+                                ))
+                                .show();
+                            rebuilt
+                        }
+                        Err(e) => {
+                            return Err(AppError::new(
+                                "db",
+                                format!("打开数据库失败，且无法改名留档 {db_path}: {e}"),
+                            )
+                            .into());
+                        }
+                    }
+                }
+            };
 
             // 排除名单 = 用户配置 + 自身（始终排除）
             let mut excluded: HashSet<String> =
@@ -282,12 +448,18 @@ pub fn run() {
                             rows.len(),
                         )
                     };
+                    let probe = {
+                        let s = st.settings.lock_or_recover();
+                        probe_api(s.api_enabled, s.api_port)
+                    };
                     let report = serde_json::json!({
                         "mode": "smoke",
                         "seconds": secs,
                         "today_total_seconds": total,
                         "apps": apps,
-                        "healthy": total > 0.0 && apps > 0,
+                        "api_http_status": probe.http_status,
+                        "api_ok": probe.ok,
+                        "healthy": total > 0.0 && apps > 0 && probe.ok,
                     });
                     let dir = {
                         let s = st.settings.lock_or_recover();
@@ -313,8 +485,43 @@ pub fn run() {
             monitor::spawn_monitor(handle.clone());
             Ok(())
         })
-        .run(tauri::generate_context!())
-        .expect("error while running tauri application");
+        .build(tauri::generate_context!())
+        .expect("error while building tauri application")
+        .run(|app, event| {
+            if matches!(event, RunEvent::Exit) {
+                if let Some(w) = app.get_webview_window("main") {
+                    if let (Ok(p), Ok(s)) = (w.outer_position(), w.outer_size()) {
+                        let state = app.state::<AppState>();
+                        let mut settings = state.settings.lock_or_recover();
+                        settings.window.main = tracker_core::settings::WindowGeometry {
+                            x: p.x,
+                            y: p.y,
+                            width: s.width,
+                            height: s.height,
+                        };
+                    }
+                }
+                if let Some(w) = app.get_webview_window("widget") {
+                    let expanded = !app
+                        .state::<AppState>()
+                        .widget_anim
+                        .load(std::sync::atomic::Ordering::Relaxed);
+                    if expanded {
+                        if let (Ok(p), Ok(s)) = (w.outer_position(), w.outer_size()) {
+                            let state = app.state::<AppState>();
+                            let mut settings = state.settings.lock_or_recover();
+                            settings.window.widget = tracker_core::settings::WindowGeometry {
+                                x: p.x,
+                                y: p.y,
+                                width: s.width,
+                                height: s.height,
+                            };
+                        }
+                    }
+                }
+                settings::save_settings_file(app);
+            }
+        });
 }
 
 /// 这次按下的快捷键是否就是设置里这个组合。
@@ -374,5 +581,64 @@ mod tests {
         );
         assert!(!is_hotkey("Ctrl+Alt+不是键", &pressed), "写坏的值不能命中");
         assert!(!is_hotkey("Ctrl+Alt+W", &pressed), "另一个热键不能误命中");
+    }
+
+    #[test]
+    fn 解析_http_状态行() {
+        assert_eq!(parse_http_status("HTTP/1.1 200 OK"), Some(200));
+        assert_eq!(
+            parse_http_status("HTTP/1.0 503 Service Unavailable"),
+            Some(503)
+        );
+        assert_eq!(parse_http_status("200 OK"), None);
+        assert_eq!(parse_http_status("HTTP/2 200"), None);
+        assert_eq!(parse_http_status("HTTP/1.1 nope"), None);
+    }
+
+    #[test]
+    fn api_关闭时不探测也不算健康() {
+        let result = probe_api(false, 0);
+        assert_eq!(
+            result,
+            ApiProbe {
+                http_status: None,
+                ok: false
+            }
+        );
+    }
+
+    #[test]
+    fn api_二状态算健康其他状态记录但不算() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+        let port = listener.local_addr().expect("addr").port();
+        let server = std::thread::spawn(move || {
+            for status in [200, 503] {
+                let (mut stream, _) = listener.accept().expect("accept");
+                let response = format!(
+                    "HTTP/1.1 {status} test\r\nConnection: close\r\nContent-Length: 0\r\n\r\n"
+                );
+                stream.write_all(response.as_bytes()).expect("write");
+                let mut request = [0u8; 128];
+                let _ = stream.read(&mut request);
+            }
+        });
+
+        let ok = probe_api(true, port);
+        assert_eq!(
+            ok,
+            ApiProbe {
+                http_status: Some(200),
+                ok: true
+            }
+        );
+        let bad = probe_api(true, port);
+        assert_eq!(
+            bad,
+            ApiProbe {
+                http_status: Some(503),
+                ok: false
+            }
+        );
+        server.join().expect("server");
     }
 }
