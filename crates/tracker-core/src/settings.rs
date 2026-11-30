@@ -10,6 +10,9 @@ pub struct TrackerSettings {
     pub theme: String,
     pub rest_reminder_minutes: u32,
     pub retention_days: u32,
+    /// 备份保留份数：导出时只留最近这么多份，更早的按文件名时间戳删除。
+    #[serde(default = "default_backup_keep")]
+    pub backup_keep: u32,
     pub show_floating_widget: bool,
     pub category_daily_limit_minutes: std::collections::HashMap<String, u32>,
     pub app_category_overrides: std::collections::HashMap<String, String>,
@@ -86,6 +89,13 @@ fn default_schema_version() -> u32 {
 }
 
 fn default_web_interval() -> u32 {
+    10
+}
+
+/// 备份保留份数上限，超出即视为用户填错。
+pub const MAX_BACKUP_KEEP: u32 = 100;
+
+fn default_backup_keep() -> u32 {
     10
 }
 
@@ -189,6 +199,7 @@ impl Default for TrackerSettings {
             theme: "auto".to_string(),
             rest_reminder_minutes: 60,
             retention_days: 365,
+            backup_keep: default_backup_keep(),
             show_floating_widget: true,
             category_daily_limit_minutes: Default::default(),
             app_category_overrides: Default::default(),

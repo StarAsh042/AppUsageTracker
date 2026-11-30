@@ -35,6 +35,7 @@ const settings = {
   theme: 'dark',
   rest_reminder_minutes: 0,
   retention_days: 365,
+  backup_keep: 10,
   show_floating_widget: false,
   category_daily_limit_minutes: {},
   app_category_overrides: {},

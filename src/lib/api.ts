@@ -62,6 +62,7 @@ export interface TrackerSettings {
   theme: string;
   rest_reminder_minutes: number;
   retention_days: number;
+  backup_keep: number;
   show_floating_widget: boolean;
   category_daily_limit_minutes: Record<string, number>;
   app_category_overrides: Record<string, string>;
