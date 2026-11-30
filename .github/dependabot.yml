@@ -9,7 +9,14 @@ updates:
     target-branch: dev
     schedule:
       interval: weekly
-    open-pull-requests-limit: 5
+    open-pull-requests-limit: 3
+    # typescript 大版本和 svelte-check 打架：svelte-check 4.x 的 peer 是
+    # typescript >=4.8.4 <7，被 bump 到 7.0.2 时 npm 直接 ERESOLVE（见 PR #92）。
+    # 等 svelte-check 放开上限再解除这条 ignore。
+    ignore:
+      - dependency-name: 'typescript'
+        update-types:
+          - 'version-update:semver-major'
     groups:
       # 前端工具链一起升，避免 Vite / Svelte / 插件互相等版本。
       frontend-toolchain:
@@ -28,7 +35,7 @@ updates:
     target-branch: dev
     schedule:
       interval: weekly
-    open-pull-requests-limit: 5
+    open-pull-requests-limit: 3
     groups:
       # Tauri 全家桶必须同版本，分开升会编译不过。
       tauri:
