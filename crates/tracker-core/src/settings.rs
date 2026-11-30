@@ -158,8 +158,12 @@ pub fn resolve_geometry(
             height,
         };
     };
-    let x = mx.saturating_add((mw.saturating_sub(width) / 2) as i32).max(mx);
-    let y = my.saturating_add((mh.saturating_sub(height) / 2) as i32).max(my);
+    let x = mx
+        .saturating_add((mw.saturating_sub(width) / 2) as i32)
+        .max(mx);
+    let y = my
+        .saturating_add((mh.saturating_sub(height) / 2) as i32)
+        .max(my);
     WindowGeometry {
         x,
         y,
