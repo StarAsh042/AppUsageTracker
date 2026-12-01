@@ -82,6 +82,7 @@ export interface TrackerSettings {
   language: string;
   update_channel: string;
   update_use_proxy: boolean;
+  ignored_update_version: string;
   schema_version: number;
   widget: WidgetPrefs;
   window: WindowPrefs;

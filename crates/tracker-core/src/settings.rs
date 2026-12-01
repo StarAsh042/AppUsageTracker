@@ -59,6 +59,9 @@ pub struct TrackerSettings {
     /// 更新是否使用系统代理（默认关闭 = 强制跳过代理，直连）。
     #[serde(default)]
     pub update_use_proxy: bool,
+    /// 已忽略的更新版本：只有更高版本才再次弹窗提示。
+    #[serde(default)]
+    pub ignored_update_version: String,
     /// 设置结构版本（迁移链用）。
     #[serde(default = "default_schema_version")]
     pub schema_version: u32,
@@ -219,6 +222,7 @@ impl Default for TrackerSettings {
             language: "system".to_string(),
             update_channel: "auto".to_string(),
             update_use_proxy: false,
+            ignored_update_version: String::new(),
             schema_version: 1,
             widget: Default::default(),
             window: Default::default(),
