@@ -299,5 +299,11 @@
   "完整性检查：{integrity} · 体积 {size} · 页数 {pages} · 空闲页 {free}": "Integrity check: {integrity} · Size {size} · Pages {pages} · Free pages {free}",
   "{app} {start}–{end}（{dur}）": "{app} {start}–{end} ({dur})",
   "{state} {start}–{end}（{dur}）": "{state} {start}–{end} ({dur})",
-  "滚轮缩放 · 拖动平移": "Scroll to zoom · drag to pan"
+  "滚轮缩放 · 拖动平移": "Scroll to zoom · drag to pan",
+  "发现新版本": "New version available",
+  "开始更新": "Update now",
+  "忽略更新": "Ignore",
+  "正在下载安装更新…": "Downloading and installing update…",
+  "更新失败": "Update failed",
+  "重试": "Retry"
 }
