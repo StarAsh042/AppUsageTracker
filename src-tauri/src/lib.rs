@@ -229,6 +229,7 @@ pub fn run() {
         )
         .invoke_handler(tauri::generate_handler![
             dashboard::get_dashboard,
+            dashboard::get_lightweight_stats,
             live::get_live_status,
             settings::get_settings,
             settings::save_settings,
