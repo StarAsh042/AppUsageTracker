@@ -35,10 +35,7 @@
     const seq = ++loadSeq;
     loading = true;
     try {
-      const [a, b] = await Promise.all([
-        api.getLightweightStats(aFrom, aTo),
-        api.getLightweightStats(bFrom, bTo),
-      ]);
+      const [a, b] = await Promise.all([api.getLightweightStats(aFrom, aTo), api.getLightweightStats(bFrom, bTo)]);
       if (seq !== loadSeq) return; // 陈旧响应
       aData = a;
       bData = b;
