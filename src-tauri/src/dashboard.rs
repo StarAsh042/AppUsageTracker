@@ -61,6 +61,142 @@ pub(crate) fn get_dashboard(
     build_dashboard(&app, &from, &to)
 }
 
+/// 日历热力图 / 对比页专用的轻量聚合结果。
+///
+/// 与 [`DashboardData`] 不同：不携带应用图标、中文名、效率评分等字段，
+/// 后端按 (日期) / (应用) / (分类) 直接聚合出前端所需字段，省掉逐应用
+/// 图标提取（PNG→base64）与逐日期效率评分这两项主要开销。
+#[derive(Serialize, Clone)]
+pub(crate) struct LightweightStats {
+    pub(crate) from: String,
+    pub(crate) to: String,
+    pub(crate) total_active_seconds: f64,
+    /// 按日累计活跃秒数，按日期升序。
+    pub(crate) trend: Vec<DailyTotal>,
+    /// 按应用累计活跃秒数，按秒数降序。
+    pub(crate) apps: Vec<AppTotal>,
+    /// 按分类累计活跃秒数，按秒数降序。
+    pub(crate) categories: Vec<CategoryTotal>,
+}
+
+#[derive(Serialize, Clone)]
+pub(crate) struct DailyTotal {
+    pub(crate) date: String,
+    pub(crate) seconds: f64,
+}
+
+#[derive(Serialize, Clone)]
+pub(crate) struct AppTotal {
+    pub(crate) app_key: String,
+    pub(crate) display_name: String,
+    pub(crate) category: String,
+    pub(crate) active_seconds: f64,
+}
+
+#[derive(Serialize, Clone)]
+pub(crate) struct CategoryTotal {
+    pub(crate) name: String,
+    pub(crate) seconds: f64,
+}
+
+#[tauri::command]
+pub(crate) fn get_lightweight_stats(
+    app: AppHandle,
+    from: String,
+    to: String,
+) -> Result<LightweightStats, AppError> {
+    let state = app.state::<AppState>();
+    let resolver = app.state::<AppState>().resolver.lock_or_recover().clone();
+
+    // 从库里读取区间原始行，但随后在内存中按 key 聚合；只有今日内存数据
+    // 需要按 (日期,应用) 覆盖同键库数据。为减少锁持有时间，先一次性取出。
+    let mut by_key: HashMap<String, DailyUsage> = {
+        let st = state.store.lock_or_recover();
+        st.query_daily(&from, &to)
+            .map_err(|e| AppError::new("db", e.to_string()))?
+            .into_iter()
+            .map(|r| (format!("{}|{}", r.usage_date, r.app_key), r))
+            .collect()
+    };
+    {
+        let agg = state.aggregator.lock_or_recover();
+        for (k, v) in &agg.daily {
+            if v.usage_date.as_str() >= from.as_str() && v.usage_date.as_str() <= to.as_str() {
+                by_key.insert(k.clone(), v.clone());
+            }
+        }
+    }
+
+    struct Acc {
+        display_name: String,
+        category: String,
+        seconds: f64,
+    }
+    let mut by_app: HashMap<String, Acc> = HashMap::new();
+    let mut by_date: HashMap<String, f64> = HashMap::new();
+    let mut by_cat: HashMap<String, f64> = HashMap::new();
+    let mut total = 0.0;
+    for (_, r) in by_key {
+        let cat = resolver.resolve(&r.display_name, &r.process_name, &r.exe_path);
+        total += r.active_seconds;
+        *by_date.entry(r.usage_date.clone()).or_insert(0.0) += r.active_seconds;
+        *by_cat.entry(cat.clone()).or_insert(0.0) += r.active_seconds;
+        let e = by_app.entry(r.app_key.clone()).or_insert(Acc {
+            display_name: r.display_name.clone(),
+            category: cat,
+            seconds: 0.0,
+        });
+        e.seconds += r.active_seconds;
+        if e.display_name.is_empty() {
+            e.display_name = r.display_name.clone();
+        }
+    }
+
+    let mut apps: Vec<AppTotal> = by_app
+        .into_iter()
+        .map(|(app_key, e)| AppTotal {
+            app_key: app_key.clone(),
+            display_name: display_alias(
+                &state.settings.lock_or_recover(),
+                &app_key,
+                &e.display_name,
+            ),
+            category: e.category,
+            active_seconds: e.seconds,
+        })
+        .collect();
+    apps.sort_by(|a, b| {
+        b.active_seconds
+            .partial_cmp(&a.active_seconds)
+            .unwrap_or(std::cmp::Ordering::Equal)
+    });
+
+    let mut categories: Vec<CategoryTotal> = by_cat
+        .into_iter()
+        .map(|(name, seconds)| CategoryTotal { name, seconds })
+        .collect();
+    categories.sort_by(|a, b| {
+        b.seconds
+            .partial_cmp(&a.seconds)
+            .unwrap_or(std::cmp::Ordering::Equal)
+    });
+
+    let mut trend: Vec<DailyTotal> = by_date
+        .into_iter()
+        .map(|(date, seconds)| DailyTotal { date, seconds })
+        .collect();
+    trend.sort_by(|a, b| a.date.cmp(&b.date));
+
+    Ok(LightweightStats {
+        from,
+        to,
+        total_active_seconds: total,
+        trend,
+        apps,
+        categories,
+    })
+}
+
 pub(crate) fn build_dashboard(
     app: &AppHandle,
     from: &str,

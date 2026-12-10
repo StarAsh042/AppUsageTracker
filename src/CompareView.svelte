@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { api, fmtDuration, categoryLabel, CATEGORY_PALETTE, type DashboardData } from './lib/api';
+  import { api, fmtDuration, categoryLabel, CATEGORY_PALETTE, type LightweightStats } from './lib/api';
   import {
     deltaClass,
     formatDelta,
@@ -15,9 +15,11 @@
   let aTo = $state(localDateKey(-1));
   let bFrom = $state(localDateKey());
   let bTo = $state(localDateKey());
-  let aData = $state<DashboardData | null>(null);
-  let bData = $state<DashboardData | null>(null);
+  let aData = $state<LightweightStats | null>(null);
+  let bData = $state<LightweightStats | null>(null);
   let loading = $state(false);
+  // 请求序号：日期范围变化会连续触发加载，丢弃较慢的旧请求。
+  let loadSeq = 0;
   let aliases = $state<Map<string, string>>(new Map());
 
   const t = $derived((s: string, params?: Record<string, string | number>) => translate($lang, s, params));
@@ -30,18 +32,22 @@
   });
 
   async function load() {
+    const seq = ++loadSeq;
     loading = true;
     try {
-      [aData, bData] = await Promise.all([api.getDashboard(aFrom, aTo), api.getDashboard(bFrom, bTo)]);
+      const [a, b] = await Promise.all([api.getLightweightStats(aFrom, aTo), api.getLightweightStats(bFrom, bTo)]);
+      if (seq !== loadSeq) return; // 陈旧响应
+      aData = a;
+      bData = b;
     } finally {
-      loading = false;
+      if (seq === loadSeq) loading = false;
     }
   }
 
   function swap() {
     [aFrom, bFrom] = [bFrom, aFrom];
     [aTo, bTo] = [bTo, aTo];
-    load();
+    // 修改 aFrom/aTo/bFrom/bTo 会让 $effect 自动重新加载，无需手动 load()。
   }
 
   function preset(kind: ComparePreset) {
@@ -50,7 +56,7 @@
     aTo = r.a.to;
     bFrom = r.b.from;
     bTo = r.b.to;
-    load();
+    // 同上，由 $effect 统一触发加载。
   }
 
   interface CmpRow {
@@ -104,10 +110,19 @@
     return [...m.values()].sort((x, y) => Math.max(y.a, y.b) - Math.max(x.a, x.b));
   });
 
+  // 一次性为每行算出配色，避免 catColor() 在渲染时对每个单元格做 O(n) 的 findIndex。
+  const catColorMap = $derived.by(() => {
+    const m = new Map<string, string>();
+    catRows.forEach((c, idx) => {
+      const top = c.name.split('/')[0].trim();
+      if (!m.has(top)) m.set(top, CATEGORY_PALETTE[idx % CATEGORY_PALETTE.length]);
+    });
+    return m;
+  });
+
   function catColor(name: string): string {
     const top = name.split('/')[0].trim();
-    const idx = catRows.findIndex((c) => c.name.split('/')[0].trim() === top);
-    return CATEGORY_PALETTE[(idx < 0 ? 0 : idx) % CATEGORY_PALETTE.length];
+    return catColorMap.get(top) ?? CATEGORY_PALETTE[0];
   }
 
   // 变化率始终按「较新周期 vs 较旧周期」计算，避免 A/B 日期顺序导致负号颠倒
@@ -125,8 +140,14 @@
     return deltaClass(orderedDelta(a, b));
   }
 
+  // 用循环代替展开，避免行数很多时触发 RangeError 与参数栈开销。
   function maxOf(rows: CmpRow[]): number {
-    return Math.max(1, ...rows.map((r) => Math.max(r.a, r.b)));
+    let max = 1;
+    for (const r of rows) {
+      const v = Math.max(r.a, r.b);
+      if (v > max) max = v;
+    }
+    return max;
   }
 
   const appMax = $derived(maxOf(appRows));
