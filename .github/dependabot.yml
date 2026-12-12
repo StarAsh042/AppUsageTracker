@@ -29,6 +29,10 @@ updates:
           - 'prettier*'
           - 'typescript*'
           - '@testing-library/*'
+        # ignore 对分组内的依赖不生效（PR #107 里 TS 7 就是被分组带进来的），
+        # 把 typescript 排除出分组后它会单独评估，上面的 ignore 才能拦住大版本。
+        exclude-patterns:
+          - 'typescript'
 
   - package-ecosystem: cargo
     directory: /
