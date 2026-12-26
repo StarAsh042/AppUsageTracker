@@ -5,6 +5,7 @@ use chrono::Local;
 use serde::Serialize;
 use tauri::{AppHandle, Manager, State};
 
+use tracker_core::category::CategoryResolver;
 use tracker_core::fmt::fmt_hms;
 
 use crate::dashboard::build_dashboard;
@@ -115,48 +116,59 @@ pub(crate) fn get_top_titles(
     let state = app.state::<AppState>();
     let resolver = app.state::<AppState>().resolver.lock_or_recover().clone();
     let aliases_map = state.settings.lock_or_recover().app_display_names.clone();
-    let rows = {
+    let (rows, daily) = {
         let st = state.store.lock_or_recover();
-        st.top_titles(&from, &to, limit.clamp(1, 200))
-            .map_err(|e| AppError::new("db", e.to_string()))?
+        let rows = st
+            .top_titles(&from, &to, limit.clamp(1, 200))
+            .map_err(|e| AppError::new("db", e.to_string()))?;
+        let daily = st
+            .query_daily(&from, &to)
+            .map_err(|e| AppError::new("db", e.to_string()))?;
+        (rows, daily)
     };
-    let mut out: Vec<TopTitle> = Vec::new();
-    for (app_key, title, seconds) in rows {
-        // 行所属应用可能已被排除/删除——标题表同步清理过，直接呈现即可
-        let (display, _cat) = {
-            let st = state.store.lock_or_recover();
-            match st.query_daily(&from, &to).ok() {
-                Some(rows) => {
-                    let hit = rows.iter().find(|r| r.app_key == app_key);
-                    match hit {
-                        Some(r) => (r.display_name.clone(), ()),
-                        None => (String::new(), ()),
-                    }
-                }
-                None => (String::new(), ()),
-            }
-        };
-        let display = if display.is_empty() {
-            app_key
-                .rsplit(['\\', '/'])
-                .next()
-                .unwrap_or(&app_key)
-                .trim_end_matches(".exe")
-                .to_string()
-        } else {
-            display
-        };
-        let display = aliases_map.get(&app_key).cloned().unwrap_or(display);
-        let category = resolver.resolve(&display, &display, &app_key);
-        out.push(TopTitle {
-            app_key,
-            display_name: display,
-            category,
-            title,
-            seconds,
-        });
+    // 一次查每日聚合，按 app_key 建索引，避免对每条标题行重复全范围查询。
+    let mut names = std::collections::HashMap::new();
+    for r in daily {
+        if !r.display_name.is_empty() {
+            names.entry(r.app_key).or_insert(r.display_name);
+        }
     }
-    Ok(out)
+    Ok(build_top_titles(rows, &names, &aliases_map, &resolver))
+}
+
+/// 把 Top 标题行与一次查询得到的日聚合名称、别名、分类规则组装成结果。
+fn build_top_titles(
+    rows: Vec<(String, String, f64)>,
+    names: &std::collections::HashMap<String, String>,
+    aliases_map: &std::collections::HashMap<String, String>,
+    resolver: &CategoryResolver,
+) -> Vec<TopTitle> {
+    rows.into_iter()
+        .map(|(app_key, title, seconds)| {
+            // 行所属应用可能已被排除/删除——标题表同步清理过，直接呈现即可
+            let display = names
+                .get(&app_key)
+                .filter(|s| !s.is_empty())
+                .cloned()
+                .unwrap_or_else(|| {
+                    app_key
+                        .rsplit(['\\', '/'])
+                        .next()
+                        .unwrap_or(&app_key)
+                        .trim_end_matches(".exe")
+                        .to_string()
+                });
+            let display = aliases_map.get(&app_key).cloned().unwrap_or(display);
+            let category = resolver.resolve(&display, &display, &app_key);
+            TopTitle {
+                app_key,
+                display_name: display,
+                category,
+                title,
+                seconds,
+            }
+        })
+        .collect()
 }
 
 #[derive(Serialize, Clone)]
@@ -187,4 +199,38 @@ pub(crate) fn get_top_web(
             seconds,
         })
         .collect())
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tracker_core::settings::CategoryRuleDef;
+
+    #[test]
+    fn top_titles_一次组装保留名称回退与别名() {
+        let rows = vec![
+            ("app/code.exe".into(), "标题1".into(), 10.0),
+            ("app/editor.exe".into(), "标题2".into(), 20.0),
+            ("app/other.exe".into(), "标题3".into(), 30.0),
+        ];
+        let names = std::collections::HashMap::from([
+            ("app/code.exe".into(), "VS Code".into()),
+            ("app/editor.exe".into(), String::new()),
+        ]);
+        let aliases =
+            std::collections::HashMap::from([("app/other.exe".into(), "别名其他".into())]);
+        let resolver = CategoryResolver::new(
+            vec![CategoryRuleDef {
+                name: "开发".into(),
+                keywords: vec!["code".into()],
+            }],
+            std::collections::HashMap::new(),
+        );
+        let out = build_top_titles(rows, &names, &aliases, &resolver);
+        assert_eq!(out.len(), 3);
+        assert_eq!(out[0].display_name, "VS Code");
+        assert_eq!(out[0].category, "开发");
+        assert_eq!(out[1].display_name, "editor");
+        assert_eq!(out[2].display_name, "别名其他");
+        assert_eq!(out[2].seconds, 30.0);
+    }
 }
