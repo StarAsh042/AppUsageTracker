@@ -1,4 +1,5 @@
 use crate::models::*;
+use std::collections::HashSet;
 
 /// SQLite 持久化（rusqlite，WAL 模式）。
 pub struct SqliteStore {
@@ -381,6 +382,216 @@ impl SqliteStore {
     }
 
     /// 数据库体积统计：(页大小, 总页数, 空闲页数)。
+    /// 合并另一处数据目录的库：五张表全部并入，按自然事件键幂等去重，单事务提交。
+    ///
+    /// 切换数据目录时旧的 `dir_changed` 只迁日聚合与前台区间，且纯 INSERT 会在切回
+    /// 已有目录时写出重复明细。这里以目标库为准做合并：日聚合按 (UsageDate, AppKey)
+    /// 取较大时长；四张明细表按事件自然键去重，目标已有行优先，同时收敛目标库里
+    /// 历史遗留的重复行（保留最小 Id）。不新建 UNIQUE 索引，避免老库带重复行时建索引失败。
+    pub fn merge_from(&self, other: &SqliteStore) -> Result<(), rusqlite::Error> {
+        // 一次性读出源库五张表，不套日期过滤，避免畸形 StartTime 被 substr(...,1,10) 静默跳过。
+        let daily: Vec<DailyUsage> = {
+            let mut stmt = other.conn.prepare(
+                "SELECT UsageDate, AppKey, ProcessName, DisplayName, ExePath, ActiveSeconds
+                 FROM DailyAppUsage",
+            )?;
+            let rows = stmt.query_map([], |row| {
+                Ok(DailyUsage {
+                    usage_date: row.get(0)?,
+                    app_key: row.get(1)?,
+                    process_name: row.get(2)?,
+                    display_name: row.get(3)?,
+                    exe_path: row.get(4)?,
+                    active_seconds: row.get(5)?,
+                })
+            })?;
+            rows.collect::<Result<Vec<_>, _>>()?
+        };
+        let foreground: Vec<ForegroundInterval> = {
+            let mut stmt = other.conn.prepare(
+                "SELECT AppKey, ProcessName, DisplayName, ExePath, StartTime, EndTime, DurationSeconds
+                 FROM ForegroundIntervals",
+            )?;
+            let rows = stmt.query_map([], |row| {
+                Ok(ForegroundInterval {
+                    app_key: row.get(0)?,
+                    process_name: row.get(1)?,
+                    display_name: row.get(2)?,
+                    exe_path: row.get(3)?,
+                    start_time: row.get(4)?,
+                    end_time: row.get(5)?,
+                    duration_seconds: row.get(6)?,
+                })
+            })?;
+            rows.collect::<Result<Vec<_>, _>>()?
+        };
+        let states: Vec<StateInterval> = {
+            let mut stmt = other
+                .conn
+                .prepare("SELECT State, StartTime, EndTime, DurationSeconds FROM StateIntervals")?;
+            let rows = stmt.query_map([], |row| {
+                Ok(StateInterval {
+                    state: row.get(0)?,
+                    start_time: row.get(1)?,
+                    end_time: row.get(2)?,
+                    duration_seconds: row.get(3)?,
+                })
+            })?;
+            rows.collect::<Result<Vec<_>, _>>()?
+        };
+        let titles: Vec<TitleInterval> = {
+            let mut stmt = other.conn.prepare(
+                "SELECT AppKey, Title, StartTime, EndTime, DurationSeconds FROM TitleIntervals",
+            )?;
+            let rows = stmt.query_map([], |row| {
+                Ok(TitleInterval {
+                    app_key: row.get(0)?,
+                    title: row.get(1)?,
+                    start_time: row.get(2)?,
+                    end_time: row.get(3)?,
+                    duration_seconds: row.get(4)?,
+                })
+            })?;
+            rows.collect::<Result<Vec<_>, _>>()?
+        };
+        let web: Vec<WebInterval> = {
+            let mut stmt = other.conn.prepare(
+                "SELECT Domain, Title, StartTime, EndTime, DurationSeconds FROM WebIntervals",
+            )?;
+            let rows = stmt.query_map([], |row| {
+                Ok(WebInterval {
+                    domain: row.get(0)?,
+                    title: row.get(1)?,
+                    start_time: row.get(2)?,
+                    end_time: row.get(3)?,
+                    duration_seconds: row.get(4)?,
+                })
+            })?;
+            rows.collect::<Result<Vec<_>, _>>()?
+        };
+
+        self.in_transaction(|| {
+            // 日聚合：SQLite 的 PK 保证同键唯一，时长取两库较大值，目标库元信息不变。
+            {
+                let mut stmt = self.conn.prepare(
+                    "INSERT INTO DailyAppUsage (UsageDate, AppKey, ProcessName, DisplayName, ExePath, ActiveSeconds)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+                     ON CONFLICT (UsageDate, AppKey) DO UPDATE SET
+                       ActiveSeconds = MAX(DailyAppUsage.ActiveSeconds, excluded.ActiveSeconds)",
+                )?;
+                for r in &daily {
+                    stmt.execute(rusqlite::params![
+                        r.usage_date,
+                        r.app_key,
+                        r.process_name,
+                        r.display_name,
+                        r.exe_path,
+                        r.active_seconds,
+                    ])?;
+                }
+            }
+
+            // 先收敛目标库里历史遗留的重复行，保留最小 Id，再按自然键补入源库缺失的行。
+            self.conn.execute_batch(
+                "DELETE FROM ForegroundIntervals
+                 WHERE Id NOT IN (SELECT MIN(Id) FROM ForegroundIntervals GROUP BY AppKey, StartTime, EndTime);
+                 DELETE FROM StateIntervals
+                 WHERE Id NOT IN (SELECT MIN(Id) FROM StateIntervals GROUP BY State, StartTime, EndTime);
+                 DELETE FROM TitleIntervals
+                 WHERE Id NOT IN (SELECT MIN(Id) FROM TitleIntervals GROUP BY AppKey, Title, StartTime, EndTime);
+                 DELETE FROM WebIntervals
+                 WHERE Id NOT IN (SELECT MIN(Id) FROM WebIntervals GROUP BY Domain, Title, StartTime, EndTime);",
+            )?;
+
+            {
+                let mut stmt = self.conn.prepare(
+                    "INSERT INTO ForegroundIntervals (AppKey, ProcessName, DisplayName, ExePath, StartTime, EndTime, DurationSeconds)
+                     SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7
+                     WHERE NOT EXISTS (SELECT 1 FROM ForegroundIntervals
+                         WHERE AppKey = ?1 AND StartTime = ?5 AND EndTime = ?6)",
+                )?;
+                let mut seen = HashSet::new();
+                for r in &foreground {
+                    if !seen.insert((&r.app_key, &r.start_time, &r.end_time)) {
+                        continue;
+                    }
+                    stmt.execute(rusqlite::params![
+                        r.app_key,
+                        r.process_name,
+                        r.display_name,
+                        r.exe_path,
+                        r.start_time,
+                        r.end_time,
+                        r.duration_seconds,
+                    ])?;
+                }
+            }
+            {
+                let mut stmt = self.conn.prepare(
+                    "INSERT INTO StateIntervals (State, StartTime, EndTime, DurationSeconds)
+                     SELECT ?1, ?2, ?3, ?4
+                     WHERE NOT EXISTS (SELECT 1 FROM StateIntervals
+                         WHERE State = ?1 AND StartTime = ?2 AND EndTime = ?3)",
+                )?;
+                let mut seen = HashSet::new();
+                for r in &states {
+                    if !seen.insert((&r.state, &r.start_time, &r.end_time)) {
+                        continue;
+                    }
+                    stmt.execute(rusqlite::params![
+                        r.state,
+                        r.start_time,
+                        r.end_time,
+                        r.duration_seconds,
+                    ])?;
+                }
+            }
+            {
+                let mut stmt = self.conn.prepare(
+                    "INSERT INTO TitleIntervals (AppKey, Title, StartTime, EndTime, DurationSeconds)
+                     SELECT ?1, ?2, ?3, ?4, ?5
+                     WHERE NOT EXISTS (SELECT 1 FROM TitleIntervals
+                         WHERE AppKey = ?1 AND Title = ?2 AND StartTime = ?3 AND EndTime = ?4)",
+                )?;
+                let mut seen = HashSet::new();
+                for r in &titles {
+                    if !seen.insert((&r.app_key, &r.title, &r.start_time, &r.end_time)) {
+                        continue;
+                    }
+                    stmt.execute(rusqlite::params![
+                        r.app_key,
+                        r.title,
+                        r.start_time,
+                        r.end_time,
+                        r.duration_seconds,
+                    ])?;
+                }
+            }
+            {
+                let mut stmt = self.conn.prepare(
+                    "INSERT INTO WebIntervals (Domain, Title, StartTime, EndTime, DurationSeconds)
+                     SELECT ?1, ?2, ?3, ?4, ?5
+                     WHERE NOT EXISTS (SELECT 1 FROM WebIntervals
+                         WHERE Domain = ?1 AND Title = ?2 AND StartTime = ?3 AND EndTime = ?4)",
+                )?;
+                let mut seen = HashSet::new();
+                for r in &web {
+                    if !seen.insert((&r.domain, &r.title, &r.start_time, &r.end_time)) {
+                        continue;
+                    }
+                    stmt.execute(rusqlite::params![
+                        r.domain,
+                        r.title,
+                        r.start_time,
+                        r.end_time,
+                        r.duration_seconds,
+                    ])?;
+                }
+            }
+            Ok(())
+        })
+    }
+
     pub fn db_stats(&self) -> Result<(i64, i64, i64), rusqlite::Error> {
         let page_size = self.pragma_i64("PRAGMA page_size")?;
         let page_count = self.pragma_i64("PRAGMA page_count")?;
@@ -751,6 +962,202 @@ mod tests {
             1,
             "重试不能写出重复明细"
         );
+    }
+
+    fn daily_row(date: &str, key: &str, secs: f64) -> DailyUsage {
+        DailyUsage {
+            usage_date: date.into(),
+            app_key: key.into(),
+            process_name: key.into(),
+            display_name: key.to_uppercase(),
+            exe_path: format!("{key}.exe"),
+            active_seconds: secs,
+        }
+    }
+
+    fn foreground_row(key: &str, start: &str, secs: f64) -> ForegroundInterval {
+        ForegroundInterval {
+            app_key: key.into(),
+            process_name: key.into(),
+            display_name: key.to_uppercase(),
+            exe_path: format!("{key}.exe"),
+            start_time: start.into(),
+            end_time: format!("{start}_end"),
+            duration_seconds: secs,
+        }
+    }
+
+    #[test]
+    fn 合并目录五表无丢失且日聚合不翻倍() {
+        let a = temp_db();
+        let b = temp_db();
+        a.save_daily_replace(&[daily_row("2026-11-01", "a", 60.0)])
+            .unwrap();
+        a.save_intervals(&[foreground_row("a", "2026-11-01 09:00", 60.0)])
+            .unwrap();
+        a.save_state_intervals(&[StateInterval {
+            state: "Active".into(),
+            start_time: "2026-11-01 09:00".into(),
+            end_time: "2026-11-01 09:01".into(),
+            duration_seconds: 60.0,
+        }])
+        .unwrap();
+        a.save_title_intervals(&[TitleInterval {
+            app_key: "a".into(),
+            title: "标题A".into(),
+            start_time: "2026-11-01 09:00".into(),
+            end_time: "2026-11-01 09:01".into(),
+            duration_seconds: 60.0,
+        }])
+        .unwrap();
+        a.save_web_intervals(&[WebInterval {
+            domain: "example.com".into(),
+            title: "示例A".into(),
+            start_time: "2026-11-01 09:00".into(),
+            end_time: "2026-11-01 09:01".into(),
+            duration_seconds: 60.0,
+        }])
+        .unwrap();
+
+        b.save_daily_replace(&[
+            daily_row("2026-11-01", "a", 30.0),
+            daily_row("2026-11-02", "b", 20.0),
+        ])
+        .unwrap();
+        b.save_intervals(&[foreground_row("b", "2026-11-02 10:00", 20.0)])
+            .unwrap();
+
+        b.merge_from(&a).unwrap();
+        let daily = b.query_daily("0000-01-01", "9999-12-31").unwrap();
+        assert_eq!(daily.len(), 2);
+        assert_eq!(
+            daily
+                .iter()
+                .find(|r| r.usage_date == "2026-11-01")
+                .unwrap()
+                .active_seconds,
+            60.0,
+            "同一日聚合取两库较大值，不累加"
+        );
+        assert_eq!(
+            b.query_intervals("0000-01-01", "9999-12-31").unwrap().len(),
+            2
+        );
+        assert_eq!(
+            b.query_state_intervals("0000-01-01", "9999-12-31")
+                .unwrap()
+                .len(),
+            1
+        );
+        assert_eq!(
+            b.query_title_intervals("0000-01-01", "9999-12-31")
+                .unwrap()
+                .len(),
+            1
+        );
+        assert_eq!(
+            b.query_web_intervals("0000-01-01", "9999-12-31")
+                .unwrap()
+                .len(),
+            1
+        );
+
+        // 幂等：重复合并同一源库不应新增任何行
+        b.merge_from(&a).unwrap();
+        assert_eq!(b.query_daily("0000-01-01", "9999-12-31").unwrap().len(), 2);
+        assert_eq!(
+            b.query_intervals("0000-01-01", "9999-12-31").unwrap().len(),
+            2
+        );
+
+        // 反向合并与来回切换：两库最终一致且无重复
+        a.merge_from(&b).unwrap();
+        b.merge_from(&a).unwrap();
+        assert_eq!(a.query_daily("0000-01-01", "9999-12-31").unwrap().len(), 2);
+        assert_eq!(b.query_daily("0000-01-01", "9999-12-31").unwrap().len(), 2);
+        assert_eq!(
+            a.query_intervals("0000-01-01", "9999-12-31").unwrap().len(),
+            2
+        );
+        assert_eq!(
+            b.query_intervals("0000-01-01", "9999-12-31").unwrap().len(),
+            2
+        );
+    }
+
+    #[test]
+    fn 合并明细按自然键去重且目标优先() {
+        let a = temp_db();
+        let b = temp_db();
+        // 目标库已有重复行（历史纯 INSERT 留下），以及与目标同键但时长不同的源行
+        b.save_intervals(&[
+            foreground_row("a", "2026-11-01 09:00", 11.0),
+            foreground_row("a", "2026-11-01 09:00", 12.0),
+        ])
+        .unwrap();
+        let mut differing = foreground_row("a", "2026-11-01 09:00", 99.0);
+        differing.display_name = "源库名称".into();
+        a.save_intervals(&[
+            differing,
+            foreground_row("b", "2026-11-01 10:00", 30.0),
+            // 畸形 StartTime 不能被日期过滤静默跳过
+            foreground_row("c", "bad-timestamp", 5.0),
+        ])
+        .unwrap();
+
+        b.merge_from(&a).unwrap();
+        let rows = b.query_intervals("0000-01-01", "9999-12-31").unwrap();
+        assert_eq!(rows.len(), 2, "日期区间查询只返回正常时间戳行");
+        let same = rows
+            .iter()
+            .find(|r| r.start_time == "2026-11-01 09:00")
+            .unwrap();
+        assert_eq!(
+            same.duration_seconds, 11.0,
+            "同事件键目标库行优先，且收敛重复行保留最小 Id"
+        );
+        assert_eq!(same.display_name, "A");
+        let total: i64 = b
+            .conn
+            .query_row("SELECT COUNT(*) FROM ForegroundIntervals", [], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        assert_eq!(total, 3, "合并本身不按日期过滤，畸形 StartTime 也要并入");
+        // 收敛后保留的最小 Id 应仍对应第一条目标行
+        let min_id: i64 = b
+            .conn
+            .query_row(
+                "SELECT MIN(Id) FROM ForegroundIntervals WHERE AppKey = 'a'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        let kept: f64 = b
+            .conn
+            .query_row(
+                "SELECT DurationSeconds FROM ForegroundIntervals WHERE Id = ?1",
+                [min_id],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(kept, 11.0);
+    }
+
+    #[test]
+    fn 合并失败整批回滚() {
+        let a = temp_db();
+        let b = temp_db();
+        a.save_daily_replace(&[daily_row("2026-11-01", "a", 60.0)])
+            .unwrap();
+        b.save_daily_replace(&[daily_row("2026-11-01", "a", 10.0)])
+            .unwrap();
+        b.conn.execute_batch("PRAGMA query_only = ON;").unwrap();
+        assert!(b.merge_from(&a).is_err());
+        b.conn.execute_batch("PRAGMA query_only = OFF;").unwrap();
+        let rows = b.query_daily("0000-01-01", "9999-12-31").unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].active_seconds, 10.0, "失败事务不能改动目标库");
     }
 
     fn temp_path(name: &str) -> std::path::PathBuf {
