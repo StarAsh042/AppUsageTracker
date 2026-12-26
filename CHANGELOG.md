@@ -10,6 +10,31 @@
 
 （暂无未发布变更）
 
+## [0.9.0] - 2026-12-27
+
+### Added
+
+- **启动更新提示：** 主窗口启动约 5 秒后静默检查一次更新，发现新版本在右下角提示「开始更新」与「忽略更新」；安装中显示进度、失败可重试，忽略的版本只有出现更高版本才再次提示。检查失败不打扰用户。
+- **备份脱敏：** 设置页「隐私」新增「备份剔除标题与网页明细」开关（`backup_redact_sensitive`，默认开启），导出的 JSON 备份默认不含窗口标题与网页浏览明细，日聚合、前台区间与状态区间照常保留；关闭后可导出完整备份。
+
+### Changed
+
+- **数据目录切换：** 切换目录时合并五张表而非只搬两张：日聚合按 `(UsageDate, AppKey)` 取较大值，四类明细按事件自然键去重，目标已有行优先；来回切换不再丢明细或统计翻倍，合并失败整体回滚。
+- **更新代理：** 关闭「更新时使用系统代理」时下载也强制直连，不再无条件把下载链接重写到 `gh-proxy.com`；开启镜像时避免重复拼接前缀。
+- **备份恢复：** 先单事务写库、成功后再清内存并递增代际，写库失败时内存态保留可重试；导入只识别 `backup_YYYYmmdd_HHMMSS.json`，不再误读目录里其它 JSON。
+- **日历与对比性能：** 两页改用轻量聚合接口，跳过图标、中文名与逐日效率评分；消除重复请求并加请求序号，快速切换区间时不再被旧响应覆盖。前端 `Math.max(...arr)` 改为循环、分类配色改为预计算查找。
+
+### Fixed
+
+- **SQL 安全：** `delete_app_rows` 与 `purge_before` 改为参数化查询，PRAGMA 入口收敛为固定 SQL，消除来自排除名单、设置文件与清理定时器的注入面。
+- **查询性能：** `get_top_titles` 从每条标题重复扫一次日聚合改为单次查询后按应用名索引组装，消除 N+1 查询。
+- **依赖安全：** 升级 `serde_json` 修复 RUSTSEC-2026-0649 / 0650；非破坏性更新 `cross-spawn` 修复命令注入等安全通告；刷新 Rust / npm / Actions 依赖与工具链。
+
+### Internal
+
+- **回归测试：** 新增日历与对比页陈旧响应竞态用例、WAL 故障注入与检查点用例、事务中途失败整批回滚用例、SQL 参数化与备份脱敏用例；前端 vitest 合计 59 个用例，`tracker-core` 46 个、`app-usage-tracker` 62 个。
+- **分支卫生：** 清理已合并的远程与本地旧分支，Dependabot 安全更新与版本更新的目标分支约定写入配置说明。
+
 ## [0.8.0] - 2026-12-01
 
 ### Added
@@ -284,7 +309,9 @@
 - **settings:** 首次实现设置窗口、开机自启与久坐提醒。
 - **packaging:** 以 MIT 许可证开源发布首个版本。
 
-[Unreleased]: https://github.com/StarAsh042/AppUsageTracker/compare/v0.7.0...HEAD
+[Unreleased]: https://github.com/StarAsh042/AppUsageTracker/compare/v0.9.0...HEAD
+[0.9.0]: https://github.com/StarAsh042/AppUsageTracker/compare/v0.8.0...v0.9.0
+[0.8.0]: https://github.com/StarAsh042/AppUsageTracker/compare/v0.7.0...v0.8.0
 [0.7.0]: https://github.com/StarAsh042/AppUsageTracker/compare/v0.6.6...v0.7.0
 [0.6.6]: https://github.com/StarAsh042/AppUsageTracker/compare/v0.6.5...v0.6.6
 [0.6.5]: https://github.com/StarAsh042/AppUsageTracker/compare/v0.6.4...v0.6.5
