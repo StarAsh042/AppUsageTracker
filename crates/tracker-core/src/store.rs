@@ -981,7 +981,7 @@ mod tests {
     }
 
     #[test]
-    fn delete_app_rows_带引号的键被当作参数而非SQL() {
+    fn delete_app_rows_带引号的键被当作参数而非_sql() {
         let store = temp_db();
         let evil = "x'; DROP TABLE DailyAppUsage; --";
         store
@@ -997,7 +997,7 @@ mod tests {
     }
 
     #[test]
-    fn purge_before_带引号的日期被当作参数而非SQL() {
+    fn purge_before_带引号的日期被当作参数而非_sql() {
         let store = temp_db();
         let evil = "2026-11-20'; DROP TABLE DailyAppUsage; --";
         store
