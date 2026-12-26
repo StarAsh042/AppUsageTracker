@@ -3,6 +3,8 @@ version: 2
 # Dependabot 一律开向 dev：dev 是集成分支，main 只在发版时由 dev 合并过去。
 # 历史上没写 target-branch，PR 全落到 main 上，导致 main 只在文档与依赖上单向前进，
 # 发版时要先做一次 main → dev 的回流合并（见 PR #67）。别再删掉这三行。
+# 注意：target-branch 只对版本更新生效。安全更新（security updates）始终开向
+# 默认分支 main，不受这里影响；合并后记得把修复回流到 dev。
 updates:
   - package-ecosystem: npm
     directory: /
