@@ -14,7 +14,7 @@ tauri-plugin-updater = "2"
 rust-i18n = "4"
 url = "2"
 tauri-plugin-global-shortcut = "2"
-lnk = "0.6"
+lnk = "0.7"
 encoding_rs = "0.8"
 base64 = "0.23"
 png = "0.18"
@@ -23,7 +23,7 @@ serde.workspace = true
 serde_json.workspace = true
 chrono.workspace = true
 tracker-core = { path = "../crates/tracker-core" }
-window-vibrancy = "0.8"
+window-vibrancy = "0.9"
 dirs.workspace = true
 
 [target.'cfg(windows)'.dependencies]
