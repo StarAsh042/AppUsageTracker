@@ -426,9 +426,9 @@ impl SqliteStore {
             rows.collect::<Result<Vec<_>, _>>()?
         };
         let states: Vec<StateInterval> = {
-            let mut stmt = other.conn.prepare(
-                "SELECT State, StartTime, EndTime, DurationSeconds FROM StateIntervals",
-            )?;
+            let mut stmt = other
+                .conn
+                .prepare("SELECT State, StartTime, EndTime, DurationSeconds FROM StateIntervals")?;
             let rows = stmt.query_map([], |row| {
                 Ok(StateInterval {
                     state: row.get(0)?,
@@ -991,54 +991,98 @@ mod tests {
     fn 合并目录五表无丢失且日聚合不翻倍() {
         let a = temp_db();
         let b = temp_db();
-        a.save_daily_replace(&[daily_row("2026-11-01", "a", 60.0)]).unwrap();
-        a.save_intervals(&[foreground_row("a", "2026-11-01 09:00", 60.0)]).unwrap();
+        a.save_daily_replace(&[daily_row("2026-11-01", "a", 60.0)])
+            .unwrap();
+        a.save_intervals(&[foreground_row("a", "2026-11-01 09:00", 60.0)])
+            .unwrap();
         a.save_state_intervals(&[StateInterval {
             state: "Active".into(),
             start_time: "2026-11-01 09:00".into(),
             end_time: "2026-11-01 09:01".into(),
             duration_seconds: 60.0,
-        }]).unwrap();
+        }])
+        .unwrap();
         a.save_title_intervals(&[TitleInterval {
             app_key: "a".into(),
             title: "标题A".into(),
             start_time: "2026-11-01 09:00".into(),
             end_time: "2026-11-01 09:01".into(),
             duration_seconds: 60.0,
-        }]).unwrap();
+        }])
+        .unwrap();
         a.save_web_intervals(&[WebInterval {
             domain: "example.com".into(),
             title: "示例A".into(),
             start_time: "2026-11-01 09:00".into(),
             end_time: "2026-11-01 09:01".into(),
             duration_seconds: 60.0,
-        }]).unwrap();
+        }])
+        .unwrap();
 
-        b.save_daily_replace(&[daily_row("2026-11-01", "a", 30.0), daily_row("2026-11-02", "b", 20.0)]).unwrap();
-        b.save_intervals(&[foreground_row("b", "2026-11-02 10:00", 20.0)]).unwrap();
+        b.save_daily_replace(&[
+            daily_row("2026-11-01", "a", 30.0),
+            daily_row("2026-11-02", "b", 20.0),
+        ])
+        .unwrap();
+        b.save_intervals(&[foreground_row("b", "2026-11-02 10:00", 20.0)])
+            .unwrap();
 
         b.merge_from(&a).unwrap();
         let daily = b.query_daily("0000-01-01", "9999-12-31").unwrap();
         assert_eq!(daily.len(), 2);
-        assert_eq!(daily.iter().find(|r| r.usage_date == "2026-11-01").unwrap().active_seconds, 60.0,
-            "同一日聚合取两库较大值，不累加");
-        assert_eq!(b.query_intervals("0000-01-01", "9999-12-31").unwrap().len(), 2);
-        assert_eq!(b.query_state_intervals("0000-01-01", "9999-12-31").unwrap().len(), 1);
-        assert_eq!(b.query_title_intervals("0000-01-01", "9999-12-31").unwrap().len(), 1);
-        assert_eq!(b.query_web_intervals("0000-01-01", "9999-12-31").unwrap().len(), 1);
+        assert_eq!(
+            daily
+                .iter()
+                .find(|r| r.usage_date == "2026-11-01")
+                .unwrap()
+                .active_seconds,
+            60.0,
+            "同一日聚合取两库较大值，不累加"
+        );
+        assert_eq!(
+            b.query_intervals("0000-01-01", "9999-12-31").unwrap().len(),
+            2
+        );
+        assert_eq!(
+            b.query_state_intervals("0000-01-01", "9999-12-31")
+                .unwrap()
+                .len(),
+            1
+        );
+        assert_eq!(
+            b.query_title_intervals("0000-01-01", "9999-12-31")
+                .unwrap()
+                .len(),
+            1
+        );
+        assert_eq!(
+            b.query_web_intervals("0000-01-01", "9999-12-31")
+                .unwrap()
+                .len(),
+            1
+        );
 
         // 幂等：重复合并同一源库不应新增任何行
         b.merge_from(&a).unwrap();
         assert_eq!(b.query_daily("0000-01-01", "9999-12-31").unwrap().len(), 2);
-        assert_eq!(b.query_intervals("0000-01-01", "9999-12-31").unwrap().len(), 2);
+        assert_eq!(
+            b.query_intervals("0000-01-01", "9999-12-31").unwrap().len(),
+            2
+        );
 
         // 反向合并与来回切换：两库最终一致且无重复
         a.merge_from(&b).unwrap();
         b.merge_from(&a).unwrap();
         assert_eq!(a.query_daily("0000-01-01", "9999-12-31").unwrap().len(), 2);
         assert_eq!(b.query_daily("0000-01-01", "9999-12-31").unwrap().len(), 2);
-        assert_eq!(a.query_intervals("0000-01-01", "9999-12-31").unwrap().len(), 2);
-        assert_eq!(b.query_intervals("0000-01-01", "9999-12-31").unwrap().len(), 2);
+        assert_eq!(
+            a.query_intervals("0000-01-01", "9999-12-31").unwrap().len(),
+            2
+        );
+        assert_eq!(
+            b.query_intervals("0000-01-01", "9999-12-31").unwrap().len(),
+            2
+        );
     }
 
     #[test]
@@ -1049,7 +1093,8 @@ mod tests {
         b.save_intervals(&[
             foreground_row("a", "2026-11-01 09:00", 11.0),
             foreground_row("a", "2026-11-01 09:00", 12.0),
-        ]).unwrap();
+        ])
+        .unwrap();
         let mut differing = foreground_row("a", "2026-11-01 09:00", 99.0);
         differing.display_name = "源库名称".into();
         a.save_intervals(&[
@@ -1057,30 +1102,45 @@ mod tests {
             foreground_row("b", "2026-11-01 10:00", 30.0),
             // 畸形 StartTime 不能被日期过滤静默跳过
             foreground_row("c", "bad-timestamp", 5.0),
-        ]).unwrap();
+        ])
+        .unwrap();
 
         b.merge_from(&a).unwrap();
         let rows = b.query_intervals("0000-01-01", "9999-12-31").unwrap();
         assert_eq!(rows.len(), 2, "日期区间查询只返回正常时间戳行");
-        let same = rows.iter().find(|r| r.start_time == "2026-11-01 09:00").unwrap();
-        assert_eq!(same.duration_seconds, 11.0, "同事件键目标库行优先，且收敛重复行保留最小 Id");
+        let same = rows
+            .iter()
+            .find(|r| r.start_time == "2026-11-01 09:00")
+            .unwrap();
+        assert_eq!(
+            same.duration_seconds, 11.0,
+            "同事件键目标库行优先，且收敛重复行保留最小 Id"
+        );
         assert_eq!(same.display_name, "A");
         let total: i64 = b
             .conn
-            .query_row("SELECT COUNT(*) FROM ForegroundIntervals", [], |row| row.get(0))
+            .query_row("SELECT COUNT(*) FROM ForegroundIntervals", [], |row| {
+                row.get(0)
+            })
             .unwrap();
         assert_eq!(total, 3, "合并本身不按日期过滤，畸形 StartTime 也要并入");
         // 收敛后保留的最小 Id 应仍对应第一条目标行
-        let min_id: i64 = b.conn.query_row(
-            "SELECT MIN(Id) FROM ForegroundIntervals WHERE AppKey = 'a'",
-            [],
-            |row| row.get(0),
-        ).unwrap();
-        let kept: f64 = b.conn.query_row(
-            "SELECT DurationSeconds FROM ForegroundIntervals WHERE Id = ?1",
-            [min_id],
-            |row| row.get(0),
-        ).unwrap();
+        let min_id: i64 = b
+            .conn
+            .query_row(
+                "SELECT MIN(Id) FROM ForegroundIntervals WHERE AppKey = 'a'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        let kept: f64 = b
+            .conn
+            .query_row(
+                "SELECT DurationSeconds FROM ForegroundIntervals WHERE Id = ?1",
+                [min_id],
+                |row| row.get(0),
+            )
+            .unwrap();
         assert_eq!(kept, 11.0);
     }
 
@@ -1088,8 +1148,10 @@ mod tests {
     fn 合并失败整批回滚() {
         let a = temp_db();
         let b = temp_db();
-        a.save_daily_replace(&[daily_row("2026-11-01", "a", 60.0)]).unwrap();
-        b.save_daily_replace(&[daily_row("2026-11-01", "a", 10.0)]).unwrap();
+        a.save_daily_replace(&[daily_row("2026-11-01", "a", 60.0)])
+            .unwrap();
+        b.save_daily_replace(&[daily_row("2026-11-01", "a", 10.0)])
+            .unwrap();
         b.conn.execute_batch("PRAGMA query_only = ON;").unwrap();
         assert!(b.merge_from(&a).is_err());
         b.conn.execute_batch("PRAGMA query_only = OFF;").unwrap();
