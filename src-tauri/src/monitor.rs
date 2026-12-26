@@ -232,6 +232,7 @@ pub(crate) fn spawn_monitor(app: AppHandle) {
 
 pub(crate) fn flush_state(app: &AppHandle) {
     let state = app.state::<AppState>();
+    let epoch = state.store_epoch.load(Ordering::Acquire);
     let daily: Vec<DailyUsage> = {
         let agg = state.aggregator.lock_or_recover();
         agg.daily.values().cloned().collect()
@@ -280,6 +281,10 @@ pub(crate) fn flush_state(app: &AppHandle) {
         && title_intervals.is_empty()
         && web_intervals.is_empty()
     {
+        return;
+    }
+    // 快照拍下后若数据库被备份恢复或目录切换整体替换，旧内存数据不能再写进新库。
+    if state.store_epoch.load(Ordering::Acquire) != epoch {
         return;
     }
     let written = state.store.lock_or_recover().save_flush(

@@ -328,6 +328,9 @@ pub(crate) fn save_settings(
             }
         }
         *state.store.lock_or_recover() = new_store;
+        state
+            .store_epoch
+            .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
         logging::set_dir(&settings.data_directory);
     }
 

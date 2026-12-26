@@ -137,22 +137,13 @@ fn parse_backup(text: &str) -> Result<BackupFile, AppError> {
 fn apply_backup(app: &AppHandle, text: &str, label: &str) -> Result<String, AppError> {
     let backup = parse_backup(text)?;
     let state = app.state::<AppState>();
-    // 先清内存态再写库：写库期间监控线程仍会 flush，若内存里还留着旧数据，
-    // 会和刚恢复的行混在一起。清空后 flush 只会补上新的增量。
-    {
-        let mut agg = state.aggregator.lock_or_recover();
-        agg.daily.clear();
-        agg.pending_intervals.clear();
-        agg.pending_state_intervals.clear();
-        agg.pending_title_intervals.clear();
-    }
-    {
-        state.web_open.lock_or_recover().take();
-        state.web_pending.lock_or_recover().clear();
-    }
-    state.notified_limits.lock_or_recover().clear();
     {
         let st = state.store.lock_or_recover();
+        // 先按 store → 内存态顺序持锁，再写库；失败时内存态原样保留，可安全重试。
+        let mut agg = state.aggregator.lock_or_recover();
+        let mut web_open = state.web_open.lock_or_recover();
+        let mut web_pending = state.web_pending.lock_or_recover();
+        let mut notified = state.notified_limits.lock_or_recover();
         // 五张表在同一个事务里清空并写回，避免上万条明细逐条隐式提交长时间占用 store 锁
         st.restore_replace(
             &backup.daily,
@@ -162,6 +153,17 @@ fn apply_backup(app: &AppHandle, text: &str, label: &str) -> Result<String, AppE
             &backup.web,
         )
         .map_err(|e| AppError::new("db", e.to_string()))?;
+        // 写库成功后才清内存态；持锁期间监控线程无法把替换前的快照写进新库。
+        agg.daily.clear();
+        agg.pending_intervals.clear();
+        agg.pending_state_intervals.clear();
+        agg.pending_title_intervals.clear();
+        web_open.take();
+        web_pending.clear();
+        notified.clear();
+        state
+            .store_epoch
+            .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
     }
     let _ = app.emit("app://data", ());
     Ok(format!(
@@ -215,21 +217,31 @@ pub(crate) fn import_backup_json(app: AppHandle) -> Result<String, AppError> {
         .data_directory
         .clone();
     let dir = backups_dir(&data_dir);
-    let mut files: Vec<std::path::PathBuf> = std::fs::read_dir(&dir)
+    let (path, label) = select_latest_backup(&dir)?;
+    let text = std::fs::read_to_string(&path)?;
+    apply_backup(&app, &text, &label)
+}
+
+/// 只从备份目录里挑最近一份合法备份名，避免把用户放进来的其它 .json 当备份恢复。
+fn select_latest_backup(dir: &std::path::Path) -> Result<(std::path::PathBuf, String), AppError> {
+    let mut files: Vec<std::path::PathBuf> = std::fs::read_dir(dir)
         .map_err(|e| AppError::new("backup-missing", format!("没有可导入的备份: {e}")))?
         .filter_map(|e| e.ok().map(|e| e.path()))
-        .filter(|p| p.extension().map(|e| e == "json").unwrap_or(false))
+        .filter(|p| {
+            p.file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(is_backup_file_name)
+        })
         .collect();
     files.sort();
     let path = files
         .pop()
         .ok_or_else(|| AppError::new("backup-missing", "没有可导入的备份"))?;
-    let text = std::fs::read_to_string(&path)?;
     let label = path
         .file_name()
         .map(|s| s.to_string_lossy().to_string())
         .unwrap_or_default();
-    apply_backup(&app, &text, &label)
+    Ok((path, label))
 }
 
 /// 只认导出时写出的 `backup_YYYYmmdd_HHMMSS.json`，避免误删目录里别的东西。
@@ -454,6 +466,29 @@ mod tests {
             let err = backup_path(dir, bad).expect_err("应拒绝: {bad}");
             assert_eq!(err.code, "backup-name", "输入 {bad:?} 应报非法备份名");
         }
+    }
+
+    #[test]
+    fn 导入只挑最近一份合法备份名() {
+        let dir = temp_backup_dir("latest");
+        touch(&dir, "backup_20260101_120000.json");
+        touch(&dir, "backup_20260808_235959.json");
+        touch(&dir, "notes_20261231_000000.json");
+        let (path, label) = select_latest_backup(&dir).expect("应挑到最新合法备份");
+        assert_eq!(label, "backup_20260808_235959.json");
+        assert_eq!(path, dir.join(&label));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn 目录里只有非备份文件时导入报缺失() {
+        let dir = temp_backup_dir("only-stray");
+        touch(&dir, "notes.json");
+        assert_eq!(
+            select_latest_backup(&dir).unwrap_err().code,
+            "backup-missing"
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
