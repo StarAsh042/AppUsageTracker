@@ -353,14 +353,14 @@ impl SqliteStore {
         rows.collect()
     }
 
-    /// 执行单值 PRAGMA 查询（integrity_check / page_count 等）。
-    pub fn pragma(&self, pragma: &str) -> Result<String, rusqlite::Error> {
+    /// 执行 PRAGMA integrity_check；SQL 固定，不接受外部字符串。
+    pub fn integrity_check(&self) -> Result<String, rusqlite::Error> {
         self.conn
-            .query_row(pragma, [], |row| row.get::<_, String>(0))
+            .query_row("PRAGMA integrity_check", [], |row| row.get::<_, String>(0))
     }
 
-    /// 执行单值数值 PRAGMA。
-    pub fn pragma_i64(&self, pragma: &str) -> Result<i64, rusqlite::Error> {
+    /// 执行单值数值 PRAGMA，仅接受编译期固定语句，避免任意 SQL 穿过边界。
+    fn pragma_i64(&self, pragma: &'static str) -> Result<i64, rusqlite::Error> {
         self.conn.query_row(pragma, [], |row| row.get::<_, i64>(0))
     }
 
@@ -601,22 +601,38 @@ impl SqliteStore {
 
     /// 删除某应用的全部记录（用于剔除统计程序自身的历史行）。
     pub fn delete_app_rows(&self, app_key: &str) -> Result<(), rusqlite::Error> {
-        self.conn.execute_batch(&format!(
-            "DELETE FROM ForegroundIntervals WHERE AppKey = '{app_key}';
-             DELETE FROM TitleIntervals WHERE AppKey = '{app_key}';
-             DELETE FROM DailyAppUsage WHERE AppKey = '{app_key}';"
-        ))
+        self.in_transaction(|| {
+            for sql in [
+                "DELETE FROM ForegroundIntervals WHERE AppKey = ?1",
+                "DELETE FROM TitleIntervals WHERE AppKey = ?1",
+                "DELETE FROM DailyAppUsage WHERE AppKey = ?1",
+            ] {
+                self.conn.execute(sql, rusqlite::params![app_key])?;
+            }
+            Ok(())
+        })
     }
 
     /// 保留策略：删除指定日期之前的全部明细（含前台区间与状态区间）与日聚合。
     pub fn purge_before(&self, date: &str) -> Result<(), rusqlite::Error> {
-        self.conn.execute_batch(&format!(
-            "DELETE FROM ForegroundIntervals WHERE substr(StartTime, 1, 10) < '{date}';
-             DELETE FROM StateIntervals WHERE substr(StartTime, 1, 10) < '{date}';
-             DELETE FROM TitleIntervals WHERE substr(StartTime, 1, 10) < '{date}';
-             DELETE FROM WebIntervals WHERE substr(StartTime, 1, 10) < '{date}';
-             DELETE FROM DailyAppUsage WHERE UsageDate < '{date}';"
-        ))
+        self.in_transaction(|| {
+            for table in [
+                "ForegroundIntervals",
+                "StateIntervals",
+                "TitleIntervals",
+                "WebIntervals",
+            ] {
+                self.conn.execute(
+                    &format!("DELETE FROM {table} WHERE substr(StartTime, 1, 10) < ?1"),
+                    rusqlite::params![date],
+                )?;
+            }
+            self.conn.execute(
+                "DELETE FROM DailyAppUsage WHERE UsageDate < ?1",
+                rusqlite::params![date],
+            )?;
+            Ok(())
+        })
     }
 
     pub fn clear_all(&self) -> Result<(), rusqlite::Error> {
@@ -962,6 +978,38 @@ mod tests {
             1,
             "重试不能写出重复明细"
         );
+    }
+
+    #[test]
+    fn delete_app_rows_带引号的键被当作参数而非SQL() {
+        let store = temp_db();
+        let evil = "x'; DROP TABLE DailyAppUsage; --";
+        store
+            .save_daily(&[daily_row("2026-11-20", evil, 10.0)])
+            .unwrap();
+        store
+            .save_daily(&[daily_row("2026-11-20", "safe", 20.0)])
+            .unwrap();
+        store.delete_app_rows(evil).unwrap();
+        let rows = store.query_daily("2026-11-20", "2026-11-20").unwrap();
+        assert_eq!(rows.len(), 1, "只应删掉参数匹配的那一行");
+        assert_eq!(rows[0].app_key, "safe");
+    }
+
+    #[test]
+    fn purge_before_带引号的日期被当作参数而非SQL() {
+        let store = temp_db();
+        let evil = "2026-11-20'; DROP TABLE DailyAppUsage; --";
+        store
+            .save_daily(&[
+                daily_row("2026-11-10", "safe", 10.0),
+                daily_row("2026-11-25", "safe", 20.0),
+            ])
+            .unwrap();
+        store.purge_before(evil).unwrap();
+        let rows = store.query_daily("0000-01-01", "9999-12-31").unwrap();
+        assert_eq!(rows.len(), 1, "只应保留日期不小于参数的行");
+        assert_eq!(rows[0].usage_date, "2026-11-25");
     }
 
     fn daily_row(date: &str, key: &str, secs: f64) -> DailyUsage {
