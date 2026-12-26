@@ -30,7 +30,7 @@ pub(crate) struct DbMaintenance {
 pub(crate) fn db_maintenance(state: State<AppState>) -> Result<DbMaintenance, AppError> {
     let st = state.store.lock_or_recover();
     let integrity: String = st
-        .pragma("PRAGMA integrity_check")
+        .integrity_check()
         .map_err(|e| AppError::new("db", e.to_string()))?;
     let vacuum_ok = st.vacuum().is_ok();
     // VACUUM 会把 WAL 里残留的页一并回写，紧接着做一次 truncate 模式的
