@@ -20,7 +20,9 @@ vi.mock('./lib/api', async (importOriginal) => {
 
 function deferred() {
   let resolve: (d: LightweightStats) => void = () => {};
-  const promise = new Promise<LightweightStats>((r) => { resolve = r; });
+  const promise = new Promise<LightweightStats>((r) => {
+    resolve = r;
+  });
   return { promise, resolve };
 }
 
