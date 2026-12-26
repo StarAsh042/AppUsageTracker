@@ -13,6 +13,9 @@ pub struct TrackerSettings {
     /// 备份保留份数：导出时只留最近这么多份，更早的按文件名时间戳删除。
     #[serde(default = "default_backup_keep")]
     pub backup_keep: u32,
+    /// 备份默认脱敏：导出时剔除窗口标题与网页明细（其余统计照常保留）。
+    #[serde(default = "default_true")]
+    pub backup_redact_sensitive: bool,
     pub show_floating_widget: bool,
     pub category_daily_limit_minutes: std::collections::HashMap<String, u32>,
     pub app_category_overrides: std::collections::HashMap<String, String>,
@@ -59,6 +62,9 @@ pub struct TrackerSettings {
     /// 更新是否使用系统代理（默认关闭 = 强制跳过代理，直连）。
     #[serde(default)]
     pub update_use_proxy: bool,
+    /// 已忽略的更新版本：只有更高版本才再次弹窗提示。
+    #[serde(default)]
+    pub ignored_update_version: String,
     /// 设置结构版本（迁移链用）。
     #[serde(default = "default_schema_version")]
     pub schema_version: u32,
@@ -200,6 +206,7 @@ impl Default for TrackerSettings {
             rest_reminder_minutes: 60,
             retention_days: 365,
             backup_keep: default_backup_keep(),
+            backup_redact_sensitive: true,
             show_floating_widget: true,
             category_daily_limit_minutes: Default::default(),
             app_category_overrides: Default::default(),
@@ -219,6 +226,7 @@ impl Default for TrackerSettings {
             language: "system".to_string(),
             update_channel: "auto".to_string(),
             update_use_proxy: false,
+            ignored_update_version: String::new(),
             schema_version: 1,
             widget: Default::default(),
             window: Default::default(),

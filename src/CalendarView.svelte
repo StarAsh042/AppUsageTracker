@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { api, fmtDuration, localDateKey, type DashboardData } from './lib/api';
+  import { api, fmtDuration, localDateKey } from './lib/api';
   import { lang, translate } from './lib/i18n';
 
   let { onPick = () => {} }: { onPick?: (date: string) => void } = $props();
@@ -10,6 +10,8 @@
   let trend = $state<Map<string, number>>(new Map());
   let total = $state(0);
   let loading = $state(false);
+  // 请求序号：切换月/年时会连续触发加载，丢弃较慢的旧请求，避免旧数据覆盖新范围。
+  let loadSeq = 0;
 
   const t = $derived((s: string, params?: Record<string, string | number>) => translate($lang, s, params));
 
@@ -22,6 +24,7 @@
   });
 
   async function load() {
+    const seq = ++loadSeq;
     loading = true;
     try {
       const p = (n: number) => String(n).padStart(2, '0');
@@ -36,11 +39,12 @@
         from = `${y}-${p(m + 1)}-01`;
         to = `${y}-${p(m + 1)}-${p(new Date(y, m + 1, 0).getDate())}`;
       }
-      const data: DashboardData = await api.getDashboard(from, to);
+      const data = await api.getLightweightStats(from, to);
+      if (seq !== loadSeq) return; // 陈旧响应，已被更新的请求取代
       trend = new Map(data.trend.map((x) => [x.date, x.seconds]));
       total = data.total_active_seconds;
     } finally {
-      loading = false;
+      if (seq === loadSeq) loading = false;
     }
   }
 
@@ -80,7 +84,13 @@
     return { y, m, cells };
   });
 
-  const maxSeconds = $derived(Math.max(1, ...[...trend.values()]));
+  // 用循环代替 Math.max(...values)，避免把整年（约 365）个值一次性展开进参数栈。
+  function trendMax(): number {
+    let max = 1;
+    for (const v of trend.values()) if (v > max) max = v;
+    return max;
+  }
+  const maxSeconds = $derived(trendMax());
 
   // 年热力图：按周分列的小方块（GitHub contribution 风格）
   const yearGrid = $derived.by(() => {
@@ -107,7 +117,7 @@
     return weeks;
   });
 
-  const yearMax = $derived(Math.max(1, ...[...trend.values()]));
+  const yearMax = $derived(trendMax());
 
   // 月份标签（在年热力图上方，按周位置分布）
   const yearMonths = $derived.by(() => {
@@ -141,7 +151,6 @@
         class:on={mode === 'month'}
         onclick={() => {
           mode = 'month';
-          load();
         }}
       >
         {t('月')}
@@ -150,7 +159,6 @@
         class:on={mode === 'year'}
         onclick={() => {
           mode = 'year';
-          load();
         }}
       >
         {t('年')}

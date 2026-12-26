@@ -1,7 +1,7 @@
 // 应用内更新：下载通道（官方 / 镜像 / 自动回退）与检查、安装两个命令。
 //
 // 端点与安装逻辑整体搬自 lib.rs，行为不变：auto 通道官方优先、镜像回退；
-// 关闭「使用代理」时强制直连；安装时把下载 URL 重写到 gh-proxy。
+// 关闭「使用代理」时强制直连且安装 URL 保持原样；开启时才把下载 URL 重写到 gh-proxy。
 
 use serde::Serialize;
 use tauri::{AppHandle, Manager};
@@ -84,10 +84,9 @@ pub async fn install_update(app: AppHandle) -> Result<(), AppError> {
         .await
         .map_err(|e| AppError::new("update-check", format!("检查更新失败: {e}")))?
         .ok_or_else(|| AppError::new("update-latest", "当前已是最新版本"))?;
-    // 下载 URL 走 gh-proxy（国内直连可达）
+    // 仅开启「使用系统代理」时把下载 URL 重写到 gh-proxy；关闭代理时保持官方直连。
     let original = update.download_url.to_string();
-    update.download_url = url::Url::parse(&format!("https://gh-proxy.com/{}", original))
-        .map_err(|e| AppError::new("update-url", format!("URL 重写失败: {e}")))?;
+    update.download_url = resolve_download_url(&original, use_proxy)?;
     let version = update.version.clone();
     update
         .download_and_install(|_, _| {}, || {})
@@ -95,4 +94,56 @@ pub async fn install_update(app: AppHandle) -> Result<(), AppError> {
         .map_err(|e| AppError::new("update-install", format!("安装更新失败: {e}")))?;
     log::info!("已更新到 {version}，应用即将重启");
     Ok(())
+}
+
+/// 根据「使用系统代理」设置决定是否把下载 URL 重写到 gh-proxy 镜像。
+fn resolve_download_url(original: &str, use_proxy: bool) -> Result<url::Url, AppError> {
+    let parse = |raw: &str| {
+        url::Url::parse(raw).map_err(|e| AppError::new("update-url", format!("URL 重写失败: {e}")))
+    };
+    let parsed = parse(original)?;
+    if !matches!(parsed.scheme(), "http" | "https") {
+        return Err(AppError::new(
+            "update-url",
+            format!("不支持的下载链接: {original}"),
+        ));
+    }
+    if !use_proxy
+        || original.starts_with("https://gh-proxy.com/")
+        || original.starts_with("http://gh-proxy.com/")
+    {
+        Ok(parsed)
+    } else {
+        parse(&format!("https://gh-proxy.com/{original}"))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::resolve_download_url;
+
+    #[test]
+    fn 关闭代理时下载链接保持原样() {
+        let url = "https://github.com/StarAsh042/AppUsageTracker/releases/download/v1.0.0/app.exe";
+        assert_eq!(resolve_download_url(url, false).unwrap().as_str(), url);
+    }
+
+    #[test]
+    fn 开启代理时下载链接走镜像且不重复加前缀() {
+        let url = "https://github.com/StarAsh042/AppUsageTracker/releases/download/v1.0.0/app.exe";
+        assert_eq!(
+            resolve_download_url(url, true).unwrap().as_str(),
+            format!("https://gh-proxy.com/{url}")
+        );
+        let mirrored = format!("https://gh-proxy.com/{url}");
+        assert_eq!(
+            resolve_download_url(&mirrored, true).unwrap().as_str(),
+            mirrored
+        );
+    }
+
+    #[test]
+    fn 非法下载链接报错而不静默放行() {
+        assert!(resolve_download_url("not a url", true).is_err());
+    }
 }
