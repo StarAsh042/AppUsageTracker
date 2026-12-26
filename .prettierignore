@@ -9,3 +9,6 @@ package-lock.json
 # 本地专用：债务清单与 dsh 侧车目录都不进版本库
 TECH-DEBT-PLAN.md
 .dsh-ops/
+
+# 本地计划文件不入库，也不参与格式检查
+.plan-mode/

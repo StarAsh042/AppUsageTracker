@@ -3,13 +3,22 @@ version: 2
 # Dependabot 一律开向 dev：dev 是集成分支，main 只在发版时由 dev 合并过去。
 # 历史上没写 target-branch，PR 全落到 main 上，导致 main 只在文档与依赖上单向前进，
 # 发版时要先做一次 main → dev 的回流合并（见 PR #67）。别再删掉这三行。
+# 注意：target-branch 只对版本更新生效。安全更新（security updates）始终开向
+# 默认分支 main，不受这里影响；合并后记得把修复回流到 dev。
 updates:
   - package-ecosystem: npm
     directory: /
     target-branch: dev
     schedule:
       interval: weekly
-    open-pull-requests-limit: 5
+    open-pull-requests-limit: 3
+    # typescript 大版本和 svelte-check 打架：svelte-check 4.x 的 peer 是
+    # typescript >=4.8.4 <7，被 bump 到 7.0.2 时 npm 直接 ERESOLVE（见 PR #92）。
+    # 等 svelte-check 放开上限再解除这条 ignore。
+    ignore:
+      - dependency-name: 'typescript'
+        update-types:
+          - 'version-update:semver-major'
     groups:
       # 前端工具链一起升，避免 Vite / Svelte / 插件互相等版本。
       frontend-toolchain:
@@ -22,13 +31,17 @@ updates:
           - 'prettier*'
           - 'typescript*'
           - '@testing-library/*'
+        # ignore 对分组内的依赖不生效（PR #107 里 TS 7 就是被分组带进来的），
+        # 把 typescript 排除出分组后它会单独评估，上面的 ignore 才能拦住大版本。
+        exclude-patterns:
+          - 'typescript'
 
   - package-ecosystem: cargo
     directory: /
     target-branch: dev
     schedule:
       interval: weekly
-    open-pull-requests-limit: 5
+    open-pull-requests-limit: 3
     groups:
       # Tauri 全家桶必须同版本，分开升会编译不过。
       tauri:

@@ -19,7 +19,7 @@ mod imp {
                 return None;
             }
             let mut data = vec![0u8; size as usize];
-            if GetFileVersionInfoW(file, 0, size, data.as_mut_ptr() as *mut _).is_err() {
+            if GetFileVersionInfoW(file, Some(0), size, data.as_mut_ptr() as *mut _).is_err() {
                 return None;
             }
 

@@ -7,6 +7,9 @@
   import SettingsView from './SettingsView.svelte';
   import { api, fmtDuration, stateLabel, type LiveStatus } from './lib/api';
   import { lang, translate } from './lib/i18n';
+  import { errCode, errText } from './lib/errors';
+  import UpdateToast from './lib/UpdateToast.svelte';
+  import { shouldPrompt, normalizeVersion, type UpdatePrompt } from './lib/update';
 
   let view = $state<'dashboard' | 'timeline' | 'calendar' | 'compare' | 'settings'>('dashboard');
   let live = $state<LiveStatus | null>(null);
@@ -20,6 +23,10 @@
   let monitorTip = $state(false);
   // 备份恢复 / 清空数据后自增，重挂载数据视图以重新拉数据
   let dataEpoch = $state(0);
+  // 自动更新提示：启动时检查一次，忽略的版本记进设置。
+  let updatePrompt = $state<UpdatePrompt>({ phase: 'hidden' });
+  let ignoredUpdateVersion = $state('');
+  let handledVersions = new Set<string>();
 
   const t = $derived((s: string, params?: Record<string, string | number>) => translate($lang, s, params));
 
@@ -29,6 +36,8 @@
       applyTheme(s.theme);
       widgetVisible = s.show_floating_widget;
       lang.set(s.language === 'en' ? 'en' : 'zh');
+      ignoredUpdateVersion = s.ignored_update_version ?? '';
+      checkUpdateOnStart();
     });
     const un1 = listen<LiveStatus>('usage://tick', (e) => {
       live = e.payload;
@@ -96,6 +105,56 @@
   async function toggleWidget() {
     widgetVisible = await api.toggleWidget();
   }
+
+  // 启动约 5 秒后静默检查一次更新：失败直接忽略，不打扰用户。
+  async function checkUpdateOnStart() {
+    await new Promise((resolve) => setTimeout(resolve, 5000));
+    try {
+      const info = await api.checkUpdate();
+      if (!info) return;
+      const candidate = normalizeVersion(info.version);
+      if (handledVersions.has(candidate)) return;
+      const current = normalizeVersion(await api.getVersion());
+      if (!shouldPrompt({ version: candidate }, current, normalizeVersion(ignoredUpdateVersion))) return;
+      handledVersions.add(candidate);
+      updatePrompt = { phase: 'available', version: candidate, notes: info.notes };
+    } catch {
+      // 网络不通或 endpoint 异常：静默，设置页仍可手动检查。
+    }
+  }
+
+  async function ignoreUpdate() {
+    if (updatePrompt.phase !== 'available') return;
+    const version = updatePrompt.version;
+    ignoredUpdateVersion = version;
+    updatePrompt = { phase: 'hidden' };
+    try {
+      const settings = await api.getSettings();
+      await api.saveSettings({ ...settings, ignored_update_version: version });
+    } catch {
+      // 写盘失败不阻塞本次会话；下次启动仍按旧值判断。
+    }
+  }
+
+  async function installUpdate() {
+    if (updatePrompt.phase !== 'available' && updatePrompt.phase !== 'failed') return;
+    const version = updatePrompt.version;
+    updatePrompt = { phase: 'installing', version };
+    try {
+      await api.installUpdate();
+    } catch (e) {
+      // 正常路径安装器会退出应用；只有失败才回到这里。
+      if (errCode(e) === 'update-latest') {
+        updatePrompt = { phase: 'hidden' };
+      } else {
+        updatePrompt = { phase: 'failed', version, message: errText(e) };
+      }
+    }
+  }
+
+  function dismissUpdate() {
+    updatePrompt = { phase: 'hidden' };
+  }
 </script>
 
 <div class="app">
@@ -157,6 +216,14 @@
 
   <footer>v{version} · {t('仅统计前台活跃时间')} · {t('数据保存在本地')}</footer>
 </div>
+
+<UpdateToast
+  prompt={updatePrompt}
+  lang={$lang}
+  onInstall={installUpdate}
+  onIgnore={ignoreUpdate}
+  onDismiss={dismissUpdate}
+/>
 
 <style>
   .app {

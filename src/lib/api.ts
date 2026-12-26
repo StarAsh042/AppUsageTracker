@@ -63,6 +63,7 @@ export interface TrackerSettings {
   rest_reminder_minutes: number;
   retention_days: number;
   backup_keep: number;
+  backup_redact_sensitive?: boolean;
   show_floating_widget: boolean;
   category_daily_limit_minutes: Record<string, number>;
   app_category_overrides: Record<string, string>;
@@ -82,6 +83,7 @@ export interface TrackerSettings {
   language: string;
   update_channel: string;
   update_use_proxy: boolean;
+  ignored_update_version: string;
   schema_version: number;
   widget: WidgetPrefs;
   window: WindowPrefs;
@@ -136,6 +138,33 @@ export interface DashboardData {
   trend: DashboardTrendPoint[];
 }
 
+// 日历 / 对比页专用：后端已按日期、应用、分类聚合，不含图标、中文名与评分
+export interface DailyTotal {
+  date: string;
+  seconds: number;
+}
+
+export interface AppTotal {
+  app_key: string;
+  display_name: string;
+  category: string;
+  active_seconds: number;
+}
+
+export interface CategoryTotal {
+  name: string;
+  seconds: number;
+}
+
+export interface LightweightStats {
+  from: string;
+  to: string;
+  total_active_seconds: number;
+  trend: DailyTotal[];
+  apps: AppTotal[];
+  categories: CategoryTotal[];
+}
+
 export interface TimelineSegment {
   app_key: string;
   display_name: string;
@@ -171,6 +200,7 @@ export interface ExtInstallResult {
 export const api = {
   getLiveStatus: () => invoke<LiveStatus>('get_live_status'),
   getDashboard: (from: string, to: string) => invoke<DashboardData>('get_dashboard', { from, to }),
+  getLightweightStats: (from: string, to: string) => invoke<LightweightStats>('get_lightweight_stats', { from, to }),
   getTimeline: (date: string) => invoke<TimelineData>('get_timeline', { date }),
   getAppDetail: (appKey: string, from: string, to: string) => invoke<AppDetail>('get_app_detail', { appKey, from, to }),
   scanInstalledApps: () => invoke<ScannedApp[]>('scan_installed_apps'),

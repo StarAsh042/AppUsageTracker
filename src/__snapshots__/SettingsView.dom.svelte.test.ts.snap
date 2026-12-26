@@ -136,6 +136,11 @@ exports[`SettingsView 结构契约 > 十一个面板的顺序、标签与控件�
         "type": "checkbox",
       },
       {
+        "checked": false,
+        "tag": "input",
+        "type": "checkbox",
+      },
+      {
         "max": "3600",
         "min": "30",
         "tag": "input",
@@ -155,6 +160,7 @@ exports[`SettingsView 结构契约 > 十一个面板的顺序、标签与控件�
     "labels": [
       "记录前台窗口标题",
       "网页浏览统计（需安装浏览器扩展）",
+      "备份时剔除窗口标题与网页明细（默认开启）",
       "网页心跳间隔（秒，MV3 下限 30）",
     ],
     "options": [],
