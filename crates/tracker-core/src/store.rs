@@ -1292,4 +1292,137 @@ mod tests {
         std::fs::remove_file(&path).ok();
         std::fs::remove_dir(&dest).ok();
     }
+
+    #[test]
+    fn 损坏的_wal_导致打开失败且隔离后不背旧页() {
+        let path = temp_path("bad-wal");
+        let text = path.to_string_lossy().to_string();
+        std::fs::write(&path, "not a sqlite database").unwrap();
+        std::fs::write(format!("{text}-wal"), "garbage-wal-header").unwrap();
+        assert!(SqliteStore::open(&text).is_err(), "损坏的 WAL 不能静默忽略");
+
+        let dest = quarantine_db(&text, "TEST").unwrap();
+        assert!(dest.exists());
+        assert!(
+            !std::path::PathBuf::from(format!("{text}-wal")).exists(),
+            "隔离后不得留下损坏的 WAL 旁文件"
+        );
+        let fresh = SqliteStore::open(&text).expect("隔离后必须能建新库");
+        assert!(
+            fresh
+                .query_daily("0000-01-01", "9999-12-31")
+                .unwrap()
+                .is_empty(),
+            "新库不得背回损坏 WAL 的旧页"
+        );
+        fresh
+            .save_daily_replace(std::slice::from_ref(&daily_row("2026-12-01", "fresh", 5.0)))
+            .unwrap();
+        assert_eq!(
+            fresh.query_daily("2026-12-01", "2026-12-01").unwrap().len(),
+            1
+        );
+        std::fs::remove_file(&path).ok();
+        std::fs::remove_file(&dest).ok();
+        std::fs::remove_file(format!("{text}-wal.corrupt-TEST")).ok();
+    }
+
+    #[test]
+    fn checkpoint_后_wal_文件被截断到上限内() {
+        let path = temp_path("wal-limit");
+        let text = path.to_string_lossy().to_string();
+        {
+            let store = SqliteStore::open(&text).unwrap();
+            let rows: Vec<DailyUsage> = (0..300)
+                .map(|i| {
+                    daily_row(
+                        &format!("2026-12-{:02}", i % 28 + 1),
+                        &format!("app{i}"),
+                        60.0,
+                    )
+                })
+                .collect();
+            store.save_daily_replace(&rows).unwrap();
+            let (busy, _, _) = store.checkpoint().unwrap();
+            assert_eq!(busy, 0);
+        }
+        let wal_len = std::fs::metadata(format!("{text}-wal"))
+            .map(|m| m.len())
+            .unwrap_or(0);
+        assert!(
+            wal_len <= 1048576,
+            "checkpoint 后 -wal 应截断到 1 MiB 内: {wal_len}"
+        );
+        let reopened = SqliteStore::open(&text).unwrap();
+        assert_eq!(
+            reopened
+                .query_daily("0000-01-01", "9999-12-31")
+                .unwrap()
+                .len(),
+            300
+        );
+        std::fs::remove_file(&path).ok();
+        std::fs::remove_file(format!("{text}-wal")).ok();
+        std::fs::remove_file(format!("{text}-shm")).ok();
+    }
+
+    #[test]
+    fn 双连接_wal_读写与检查点一致() {
+        let path = temp_path("wal-concurrent");
+        let text = path.to_string_lossy().to_string();
+        let a = SqliteStore::open(&text).unwrap();
+        let b = SqliteStore::open(&text).unwrap();
+
+        a.save_daily_replace(std::slice::from_ref(&daily_row("2026-12-01", "a", 10.0)))
+            .unwrap();
+        let (busy, _, _) = a.checkpoint().unwrap();
+        assert_eq!(busy, 0, "无活跃事务时另一连接不应阻塞 checkpoint");
+        assert_eq!(b.query_daily("2026-12-01", "2026-12-01").unwrap().len(), 1);
+
+        b.save_daily_replace(std::slice::from_ref(&daily_row("2026-12-02", "b", 20.0)))
+            .unwrap();
+        assert_eq!(a.query_daily("2026-12-02", "2026-12-02").unwrap().len(), 1);
+        drop(a);
+        drop(b);
+        std::fs::remove_file(&path).ok();
+        std::fs::remove_file(format!("{text}-wal")).ok();
+        std::fs::remove_file(format!("{text}-shm")).ok();
+    }
+
+    #[test]
+    fn 事务中途注入错误整批回滚且重启后不残留() {
+        let path = temp_path("wal-rollback");
+        let text = path.to_string_lossy().to_string();
+        {
+            let store = SqliteStore::open(&text).unwrap();
+            let failed = store.in_transaction(|| {
+                store.conn.execute(
+                    "INSERT INTO DailyAppUsage
+                         (UsageDate, AppKey, ProcessName, DisplayName, ExePath, ActiveSeconds)
+                         VALUES ('2026-12-03', 'half', 'half', 'Half', 'half.exe', 1.0)",
+                    [],
+                )?;
+                Err(rusqlite::Error::InvalidQuery)
+            });
+            assert!(failed.is_err());
+            assert!(
+                store
+                    .query_daily("2026-12-03", "2026-12-03")
+                    .unwrap()
+                    .is_empty(),
+                "事务中途失败不得留下半条"
+            );
+        }
+        let reopened = SqliteStore::open(&text).unwrap();
+        assert!(
+            reopened
+                .query_daily("2026-12-03", "2026-12-03")
+                .unwrap()
+                .is_empty(),
+            "重启后 WAL 也不得回放半条"
+        );
+        std::fs::remove_file(&path).ok();
+        std::fs::remove_file(format!("{text}-wal")).ok();
+        std::fs::remove_file(format!("{text}-shm")).ok();
+    }
 }
