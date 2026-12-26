@@ -24,7 +24,7 @@ rust_i18n::i18n!("locales", fallback = "zh-CN");
 use std::collections::HashSet;
 use std::io::{Read, Write};
 use std::net::{TcpStream, ToSocketAddrs};
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, AtomicU64};
 use std::sync::Mutex;
 use std::time::Duration;
 
@@ -180,6 +180,8 @@ struct AppState {
     widget_anim: AtomicBool,
     /// 本地 API 上次生效配置（enabled, port）。
     api_last: Mutex<Option<(bool, u16)>>,
+    /// 数据库被整体替换（恢复备份 / 切换数据目录）的代际；落库前比对，丢弃替换前拍下的旧快照。
+    store_epoch: AtomicU64,
     /// 浏览器心跳当前打开段（domain, title, start）。
     web_open: Mutex<Option<(String, String, chrono::DateTime<Local>)>>,
     /// 浏览器心跳待写入明细。
@@ -358,6 +360,7 @@ pub fn run() {
                 widget_anchor: Mutex::new((12, 12)),
                 widget_anim: AtomicBool::new(false),
                 api_last: Mutex::new(None),
+                store_epoch: AtomicU64::new(0),
                 web_open: Mutex::new(None),
                 web_pending: Mutex::new(Vec::new()),
                 resolver: Mutex::new(resolver),
