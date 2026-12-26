@@ -147,6 +147,10 @@
     <input type="checkbox" bind:checked={settings.record_web} />
     <span>{t('网页浏览统计（需安装浏览器扩展）')}</span>
   </label>
+  <label class="check-row" style="margin-top:10px">
+    <input type="checkbox" bind:checked={settings.backup_redact_sensitive} onchange={onsave} />
+    <span>{t('备份时剔除窗口标题与网页明细（默认开启）')}</span>
+  </label>
   {#if settings.record_web}
     <div class="grid2" style="margin-top:8px">
       <label>

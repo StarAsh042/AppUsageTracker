@@ -33,6 +33,18 @@ struct BackupFile {
     web: Vec<WebInterval>,
 }
 
+/// 备份脱敏：只剔除标题与网页明细，日聚合/前台区间/状态区间照常保留。
+fn redact_sensitive_rows(
+    titles: &mut Vec<TitleInterval>,
+    web: &mut Vec<WebInterval>,
+    redact: bool,
+) {
+    if redact {
+        titles.clear();
+        web.clear();
+    }
+}
+
 fn backups_dir(data_dir: &str) -> std::path::PathBuf {
     std::path::Path::new(data_dir).join("backups")
 }
@@ -40,11 +52,15 @@ fn backups_dir(data_dir: &str) -> std::path::PathBuf {
 #[tauri::command]
 pub(crate) fn export_backup_json(app: AppHandle) -> Result<String, AppError> {
     let state = app.state::<AppState>();
-    let (data_dir, keep) = {
+    let (data_dir, keep, redact_sensitive) = {
         let settings = state.settings.lock_or_recover();
-        (settings.data_directory.clone(), settings.backup_keep)
+        (
+            settings.data_directory.clone(),
+            settings.backup_keep,
+            settings.backup_redact_sensitive,
+        )
     };
-    let (daily, intervals, states, titles, web) = {
+    let (daily, intervals, states, mut titles, mut web) = {
         let st = state.store.lock_or_recover();
         (
             st.query_daily("0000-01-01", "9999-12-31")
@@ -61,6 +77,7 @@ pub(crate) fn export_backup_json(app: AppHandle) -> Result<String, AppError> {
     };
     let dir = backups_dir(&data_dir);
     std::fs::create_dir_all(&dir)?;
+    redact_sensitive_rows(&mut titles, &mut web, redact_sensitive);
     let path = dir.join(format!(
         "backup_{}.json",
         Local::now().format("%Y%m%d_%H%M%S")
@@ -489,6 +506,37 @@ mod tests {
             "backup-missing"
         );
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn 备份脱敏只清标题与网页明细() {
+        let mut titles = vec![TitleInterval {
+            app_key: "a.exe".into(),
+            title: "机密".into(),
+            start_time: "2026-01-01 09:00:00".into(),
+            end_time: "2026-01-01 09:01:00".into(),
+            duration_seconds: 60.0,
+        }];
+        let mut web = vec![WebInterval {
+            domain: "private.example".into(),
+            title: "私密".into(),
+            start_time: "2026-01-01 09:00:00".into(),
+            end_time: "2026-01-01 09:01:00".into(),
+            duration_seconds: 60.0,
+        }];
+        redact_sensitive_rows(&mut titles, &mut web, true);
+        assert!(titles.is_empty() && web.is_empty());
+
+        titles.push(TitleInterval {
+            app_key: "a.exe".into(),
+            title: "公开".into(),
+            start_time: "2026-01-01 09:00:00".into(),
+            end_time: "2026-01-01 09:01:00".into(),
+            duration_seconds: 60.0,
+        });
+        redact_sensitive_rows(&mut titles, &mut web, false);
+        assert_eq!(titles.len(), 1);
+        assert_eq!(titles[0].title, "公开");
     }
 
     #[test]

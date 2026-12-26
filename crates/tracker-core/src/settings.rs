@@ -13,6 +13,9 @@ pub struct TrackerSettings {
     /// 备份保留份数：导出时只留最近这么多份，更早的按文件名时间戳删除。
     #[serde(default = "default_backup_keep")]
     pub backup_keep: u32,
+    /// 备份默认脱敏：导出时剔除窗口标题与网页明细（其余统计照常保留）。
+    #[serde(default = "default_true")]
+    pub backup_redact_sensitive: bool,
     pub show_floating_widget: bool,
     pub category_daily_limit_minutes: std::collections::HashMap<String, u32>,
     pub app_category_overrides: std::collections::HashMap<String, String>,
@@ -203,6 +206,7 @@ impl Default for TrackerSettings {
             rest_reminder_minutes: 60,
             retention_days: 365,
             backup_keep: default_backup_keep(),
+            backup_redact_sensitive: true,
             show_floating_widget: true,
             category_daily_limit_minutes: Default::default(),
             app_category_overrides: Default::default(),
