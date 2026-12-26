@@ -312,29 +312,21 @@ pub(crate) fn save_settings(
 
     if dir_changed {
         std::fs::create_dir_all(&settings.data_directory)?;
-        let (daily, intervals) = {
+        let new_store = SqliteStore::open(&db_path(&settings.data_directory))
+            .map_err(|e| AppError::new("db", e.to_string()))?;
+        {
             let st = state.store.lock_or_recover();
-            let daily = st
-                .query_daily("0000-01-01", "9999-12-31")
-                .map_err(|e| AppError::new("db", e.to_string()))?;
-            let intervals = st
-                .query_intervals("0000-01-01", "9999-12-31")
+            // 合并五张表并按自然事件键去重；失败时直接返回，不切换 state.store，
+            // 也不写 settings.json，避免用户切回旧目录后看到半套或重复数据。
+            new_store
+                .merge_from(&st)
                 .map_err(|e| AppError::new("db", e.to_string()))?;
             // 换库前把旧库的 WAL 落盘并截断，免得用户切回旧目录时看到一份
             // 落后若干个 30 秒周期的数据。失败不阻止换库，但要留痕。
             if let Err(e) = st.checkpoint() {
                 log::warn!("换数据目录前 checkpoint 旧库失败: {e}");
             }
-            (daily, intervals)
-        };
-        let new_store = SqliteStore::open(&db_path(&settings.data_directory))
-            .map_err(|e| AppError::new("db", e.to_string()))?;
-        new_store
-            .save_daily_replace(&daily)
-            .map_err(|e| AppError::new("db", e.to_string()))?;
-        new_store
-            .save_intervals(&intervals)
-            .map_err(|e| AppError::new("db", e.to_string()))?;
+        }
         *state.store.lock_or_recover() = new_store;
         logging::set_dir(&settings.data_directory);
     }
