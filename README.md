@@ -4,7 +4,7 @@
 
 Windows 桌面端的软件使用时间统计工具。按前台激活时长记录应用与分类的使用情况，提供仪表盘、时间线、日历热力图、对比视图与周报导出。核心统计在 `crates/tracker-core`（Rust），桌面壳为 Tauri 2，界面为 Svelte 5，数据只落在本机 SQLite 文件，不依赖账号或云端。
 
-当前版本 `v0.8.0`（2026-12-01）。它不是员工监控、上网行为审计或键盘记录工具，也没有 macOS / Linux 发布包。
+当前版本 `v0.9.0`（2026-12-27）。它不是员工监控、上网行为审计或键盘记录工具，也没有 macOS / Linux 发布包。
 
 [功能](#功能) · [截图](#截图) · [安装](#安装) · [快速开始](#快速开始) · [配置](#配置) · [浏览器扩展](#浏览器扩展可选) · [本地 HTTP API](#本地-http-api) · [数据存储与维护](#数据存储与维护) · [兼容性](#兼容性) · [隐私说明](#隐私说明) · [自动更新](#自动更新) · [项目结构](#项目结构) · [贡献与许可](#贡献与许可) · [已知限制](#已知限制)
 
@@ -26,7 +26,7 @@ Windows 桌面端的软件使用时间统计工具。按前台激活时长记录
 - **时间线**：24 小时色带，支持滚轮缩放、拖拽平移、明细表与搜索，标注统计中 / 空闲 / 锁定 / 挂起状态区间。
 - **日历热力图与对比**：贡献图风格的月 / 年热力图；双时段应用与分类并排对比，默认「今天 vs 昨天」，另有「昨天 vs 前日 / 本周 vs 上周 / 本月 vs 上月」快捷区间。
 - **托盘**：左键打开主界面；右键菜单含悬浮窗开关、暂停监控、设置与退出。关闭主窗口只隐藏到托盘。
-- **导出**：CSV（UTF-8 BOM，兼容 Excel，导出后打开所在目录）、JSON 全量备份与恢复、Markdown 周报。
+- **导出**：CSV（UTF-8 BOM，兼容 Excel，导出后打开所在目录）、JSON 备份与恢复（默认剔除窗口标题与网页明细）、Markdown 周报。
 - **其他**：开机自启（HKCU Run）、单实例、全局热键、休息提醒、中英双语。
 
 ### 可选记录
@@ -40,7 +40,7 @@ Windows 桌面端的软件使用时间统计工具。按前台激活时长记录
 
 ## 截图
 
-截图取自 v0.6.6 运行中的真实窗口，通过窗口句柄直接抓取，非效果图。主窗口各页取 2026-11-15，这是历史上应用、标题与网页条目最完整的一天；悬浮窗与对比视图为实时状态。v0.7.0 与 v0.8.0 未重拍截图，界面结构与外观与这组图一致；v0.8.0 只在设置页新增「备份保留份数」一项。
+截图取自 v0.6.6 运行中的真实窗口，通过窗口句柄直接抓取，非效果图。主窗口各页取 2026-11-15，这是历史上应用、标题与网页条目最完整的一天；悬浮窗与对比视图为实时状态。v0.7.0、v0.8.0 与 v0.9.0 未重拍截图，界面结构与外观与这组图一致；v0.8.0 在设置页新增「备份保留份数」，v0.9.0 新增「备份剔除标题与网页明细」复选框并在主窗口启动后增加更新提示浮层。
 
 <img src="docs/assets/dashboard.png" width="430" alt="仪表盘：汇总卡、应用排行、分类占比与每日趋势">
 <img src="docs/assets/timeline.png" width="430" alt="时间线：24 小时色带、状态区间与 Top 网页">
@@ -53,7 +53,7 @@ Windows 桌面端的软件使用时间统计工具。按前台激活时长记录
 
 ## 安装
 
-1. 打开 [GitHub Releases](https://github.com/StarAsh042/AppUsageTracker/releases)，在 `v0.8.0` 中下载 `AppUsageTracker_0.8.0_x64-setup.exe`（NSIS 安装包）。
+1. 打开 [GitHub Releases](https://github.com/StarAsh042/AppUsageTracker/releases)，在 `v0.9.0` 中下载 `AppUsageTracker_0.9.0_x64-setup.exe`（NSIS 安装包）。
 2. 运行安装向导，完成后从开始菜单启动。
 
 环境要求为 Windows 10 / 11 x86_64 与 WebView2 Runtime（Windows 11 及装有 Edge 的 Windows 10 通常已具备）。
@@ -66,7 +66,7 @@ Windows 桌面端的软件使用时间统计工具。按前台激活时长记录
 curl -s http://127.0.0.1:59598/api/version
 ```
 
-预期返回包含 `0.8.0` 的 JSON。安装包未做 Windows Authenticode 签名，发布流水线只生成 Tauri 更新器使用的 `.sig` 签名，首次运行可能触发 SmartScreen 提示（【推测】，未在真机验证）。
+预期返回包含 `0.9.0` 的 JSON。安装包未做 Windows Authenticode 签名，发布流水线只生成 Tauri 更新器使用的 `.sig` 签名，首次运行可能触发 SmartScreen 提示（【推测】，未在真机验证）。
 
 ## 快速开始
 
@@ -85,7 +85,7 @@ npm run tauri dev
 npm run check                               # svelte-check 类型检查
 npm run lint                                # eslint 静态检查
 npm run format:check                        # prettier 格式检查
-npm test                                    # vitest：33 个纯逻辑用例 + 14 个组件用例
+npm test                                    # vitest：59 个前端用例（含组件用例）
 npm run build                               # 仅构建前端产物到 dist/
 cargo test -p tracker-core                  # 聚合状态机单元测试
 cargo fmt --all --check                     # 与 CI 一致的格式检查
@@ -93,7 +93,7 @@ cargo clippy --all-targets -- -D warnings   # 与 CI 一致的 lint
 npm run tauri build                         # 生产构建（NSIS 安装包 + 独立 exe）
 ```
 
-构建产物为 `target/release/app-usage-tracker.exe` 与 `target/release/bundle/nsis/*_0.8.0_x64-setup.exe`。
+构建产物为 `target/release/app-usage-tracker.exe` 与 `target/release/bundle/nsis/*_0.9.0_x64-setup.exe`。
 
 ## 配置
 
@@ -110,6 +110,8 @@ npm run tauri build                         # 生产构建（NSIS 安装包 + �
 | `data_directory`                | `%LocalAppData%\AppUsageTracker` | 数据目录，更改后迁移历史数据                       | 否   |
 | `theme`                         | `auto`                           | 界面主题                                           | 否   |
 | `rest_reminder_minutes`         | `60`                             | 休息提醒间隔（分钟，`0` 关闭）                     | 否   |
+| `backup_keep`                   | `10`                             | 导出备份保留份数（上限 100）                       | 否   |
+| `backup_redact_sensitive`       | `true`                           | 备份剔除窗口标题与网页明细，关闭可导出完整备份     | 是   |
 | `retention_days`                | `365`                            | 统计数据保留天数                                   | 否   |
 | `show_floating_widget`          | `true`                           | 是否显示桌面悬浮窗                                 | 否   |
 | `daily_goal_minutes`            | `0`                              | 每日活跃目标（分钟，`0` 关闭）                     | 否   |
@@ -124,10 +126,11 @@ npm run tauri build                         # 生产构建（NSIS 安装包 + �
 | `language`                      | `system`                         | 界面语言：`system`（中文）/ `en`                   | 否   |
 | `update_channel`                | `auto`                           | 更新通道：`auto` / `official` / `mirror`           | 否   |
 | `update_use_proxy`              | `false`                          | 检查与下载更新时是否走系统代理                     | 否   |
+| `ignored_update_version`        | `""`                             | 已忽略的更新版本，只有更高版本才再次提示           | 否   |
 | `schema_version`                | `1`                              | 设置结构版本，迁移链使用，不建议手改               | 否   |
 | `widget`                        | 见 `WidgetPrefs`                 | 悬浮窗偏好：置顶、锁定、贴边收起、紧凑模式、透明度 | 否   |
 
-改变 `data_directory` 会触发历史数据迁移，操作前请先做 JSON 备份。
+改变 `data_directory` 会触发历史数据合并迁移（五张表按自然键去重），操作前仍建议先做 JSON 备份。
 
 ## 浏览器扩展（可选）
 
@@ -175,7 +178,7 @@ curl -s "http://127.0.0.1:59598/api/dashboard?from=2026-11-01&to=2026-11-07"
 
 ## 数据存储与维护
 
-- 默认数据目录 `%LocalAppData%\AppUsageTracker\`，可在设置中更改并自动迁移。
+- 默认数据目录 `%LocalAppData%\AppUsageTracker\`，可在设置中更改并自动合并迁移五张表。
 - `usage.db`：SQLite（WAL 模式）。`ForegroundIntervals` 保存前台明细片段，`DailyAppUsage` 保存按天聚合；开启隐私开关后另有窗口标题区间与网页浏览区间。
 - `settings.json`：全部设置，含分类规则与排除列表。写入先落 `settings.json.tmp` 再原子替换，并保留一份 `settings.json.bak`；两份都读不出来时回到默认值，损坏的原文件会改名成 `settings.json.corrupt` 留档。
 - `logs/app-YYYY-MM-DD.log`：按天滚动的运行日志，保留最近 7 天。程序出了异常先看这里，界面上看到的告警都会在日志里留下细节。
@@ -186,7 +189,7 @@ curl -s "http://127.0.0.1:59598/api/dashboard?from=2026-11-01&to=2026-11-07"
 
 | 项目          | 状态                                                                                                                                           |
 | ------------- | ---------------------------------------------------------------------------------------------------------------------------------------------- |
-| 支持操作系统  | Windows 10 / 11，x86_64（v0.8.0 发布包由 Windows 构建任务产出）                                                                                |
+| 支持操作系统  | Windows 10 / 11，x86_64（v0.9.0 发布包由 Windows 构建任务产出）                                                                                |
 | 安装包格式    | NSIS `.exe` 安装包；另提供独立 exe `app-usage-tracker.exe`                                                                                     |
 | 系统要求      | WebView2 Runtime；Windows 11 与装有 Edge 的 Windows 10 通常已具备                                                                              |
 | 签名          | 更新包使用 minisign / ed25519 校验（`latest.json` 含 `.sig`）；安装包未做 Authenticode 签名                                                    |
@@ -198,6 +201,7 @@ CI 编译通过不等于平台验收。
 ## 隐私说明
 
 - **默认不记录窗口标题、网页 URL 与标题**：`record_window_titles` 与 `record_web` 在 `crates/tracker-core/src/settings.rs:147-148` 中默认均为 `false`，两个开关都可在「设置 → 隐私」随时关闭。
+- **备份默认脱敏**：`backup_redact_sensitive` 默认 `true`，导出的 JSON 备份剔除窗口标题与网页明细；需要完整备份时在「设置 → 隐私」关闭该开关。
 - 打开后窗口标题写入标题区间、网页 URL 与标题写入网页区间，标题可用 `title_exclude_patterns` 按子串排除。
 - **统计只在本机**：数据保存在 `%LocalAppData%\AppUsageTracker\`，不上传第三方服务器，无账号体系。
 - **网络访问仅用于更新**：清单 `latest.json` 来自 `https://github.com/StarAsh042/AppUsageTracker/releases/latest/download/latest.json`，`mirror` / `auto` 通道经 `https://gh-proxy.com/` 下载；更新请求默认绕过系统代理，仅在打开「更新时使用系统代理」后走代理。扩展只访问 `127.0.0.1:59598`（【静态推断】：依据 `tauri.conf.json` 的 updater endpoints、`extension/manifest.json` 的 `host_permissions` 与 `src-tauri/src/lib.rs` 中的代理判断，未做抓包验证）。
@@ -207,7 +211,8 @@ CI 编译通过不等于平台验收。
 
 ## 自动更新
 
-内置 `tauri-plugin-updater`。设置中检查更新时读取 `tauri.conf.json` 配置的 `latest.json`，用内置 minisign / ed25519 公钥校验签名后下载安装。
+- 内置 `tauri-plugin-updater`。设置中检查更新时读取 `tauri.conf.json` 配置的 `latest.json`，用内置 minisign / ed25519 公钥校验签名后下载安装。
+- 主窗口启动约 5 秒后静默检查一次更新，发现新版本在右下角提示「开始更新」与「忽略更新」；忽略的版本号写入 `ignored_update_version`，只有更高版本才再次提示。检查失败不打扰用户。
 
 - `auto`（默认）：先试官方 GitHub Releases，失败回退镜像。
 - `official`：只用官方地址。
@@ -286,7 +291,7 @@ CI 编译通过不等于平台验收。
 
 ## 已知限制
 
-- 单人维护。版本事实源为 `src-tauri/tauri.conf.json`、`package.json`、`src-tauri/Cargo.toml` 与 `crates/tracker-core/Cargo.toml`，均为 `0.8.0`。
+- 单人维护。版本事实源为 `src-tauri/tauri.conf.json`、`package.json`、`src-tauri/Cargo.toml` 与 `crates/tracker-core/Cargo.toml`，均为 `0.9.0`。
 - 与 `0.3.0` 的破坏性重写不提供旧 C# 版数据迁移；[CHANGELOG.md](CHANGELOG.md) 的 `0.1.0` / `0.2.0` 属于旧版历史，没有 Git tag 与 Release，因此没有 compare 链接。
 - 扩展「智能安装」写的是浏览器外部扩展注册表项，需要重启浏览器才加载，且仅在 Windows 上有效；其他平台返回「当前平台不支持自动注册扩展」。
 - 扩展上报间隔、更新回滚与未签名安装包的 SmartScreen 表现仍为【未验证】或【推测】。
