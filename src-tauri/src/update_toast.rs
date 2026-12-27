@@ -1,18 +1,25 @@
 // 系统右下角原生 Toast：发现更新（升级 / 忽略）、下载进度条与下载完成（自动安装）。
 // 不依赖主窗口或 WebView，开机自启（--autostart）时同样可见。
 
+#[cfg(windows)]
 use std::sync::atomic::{AtomicU64, Ordering};
+#[cfg(not(windows))]
 use std::sync::Mutex;
+#[cfg(windows)]
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use tauri::AppHandle;
 
 use crate::update::DownloadProgress;
 
+#[cfg(windows)]
 const PROGRESS_TOAST_INTERVAL_MS: u64 = 1000;
+#[cfg(windows)]
 static LAST_PROGRESS_TOAST_MS: AtomicU64 = AtomicU64::new(0);
+#[cfg(not(windows))]
 static LAST_VERSION: Mutex<String> = Mutex::new(String::new());
 
+#[cfg(windows)]
 fn now_ms() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -20,10 +27,12 @@ fn now_ms() -> u64 {
         .unwrap_or(0)
 }
 
+#[cfg_attr(not(windows), allow(dead_code))]
 fn human_mb(bytes: u64) -> String {
     format!("{:.1} MB", bytes as f64 / (1024.0 * 1024.0))
 }
 
+#[cfg_attr(not(windows), allow(dead_code))]
 pub fn format_progress_text(p: &DownloadProgress) -> String {
     let total = p.total.map(human_mb).unwrap_or_else(|| "未知大小".into());
     format!("{:.0}% · {} / {}", p.percent, human_mb(p.downloaded), total)
@@ -44,11 +53,14 @@ fn handle_update_action(app: &AppHandle, action: &str) {
     let Some((verb, version)) = parse_update_action(action) else {
         return;
     };
+    #[cfg(not(windows))]
     let version = if version.is_empty() {
         LAST_VERSION.lock().map(|v| v.clone()).unwrap_or_default()
     } else {
         version.to_string()
     };
+    #[cfg(windows)]
+    let version = version.to_string();
     match verb {
         "upgrade" => {
             log::info!("用户点击升级，开始下载 v{version}");
@@ -133,7 +145,6 @@ mod platform {
     pub fn init_update_toasts(_app: &AppHandle) {}
 
     pub fn show_update_available(app: &AppHandle, version: &str) {
-        remember_version(version);
         let app_clone = app.clone();
         let version = version.to_string();
         spawn_show(
@@ -197,7 +208,6 @@ mod platform {
     }
 
     pub fn show_update_ready(app: &AppHandle, version: &str) {
-        remember_version(version);
         let app_clone = app.clone();
         let version = version.to_string();
         spawn_show(
@@ -259,11 +269,12 @@ mod platform {
     }
 
     pub fn show_update_available(app: &AppHandle, version: &str) {
+        remember_version(version);
         let _ = app
             .notification()
             .builder()
             .title("发现新版本")
-            .body(&format!(
+            .body(format!(
                 "AppUsageTracker v{version} 可更新，点击升级直接下载"
             ))
             .action_type_id("update-actions")
@@ -273,11 +284,12 @@ mod platform {
     pub fn show_update_progress(_app: &AppHandle, _p: &DownloadProgress) {}
 
     pub fn show_update_ready(app: &AppHandle, version: &str) {
+        remember_version(version);
         let _ = app
             .notification()
             .builder()
             .title("更新下载完成")
-            .body(&format!("v{version} 已校验通过，点击自动安装"))
+            .body(format!("v{version} 已校验通过，点击自动安装"))
             .action_type_id("update-actions")
             .show();
     }
@@ -290,6 +302,7 @@ pub use platform::{
     show_update_ready,
 };
 
+#[cfg(not(windows))]
 fn remember_version(version: &str) {
     if let Ok(mut v) = LAST_VERSION.lock() {
         *v = version.to_string();
