@@ -422,6 +422,7 @@ pub fn run() {
 
             monitor::purge_expired(&handle);
             api_server::spawn_api_server(&handle);
+            update::start_update_scheduler(handle.clone());
 
             // --smoke N：无界面监控 N 秒后落库、写摘要并退出（供自动化验证）
             if let Some(secs) = std::env::args()

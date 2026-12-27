@@ -124,8 +124,8 @@ npm run tauri build                         # 生产构建（NSIS 安装包 + �
 | `record_web`                    | `false`                          | 是否启用网页浏览统计（需安装扩展）                 | 是   |
 | `web_heartbeat_interval_secs`   | `10`                             | 网页心跳间隔（秒），MV3 定时器下限 30 秒           | 否   |
 | `language`                      | `system`                         | 界面语言：`system`（中文）/ `en`                   | 否   |
-| `update_channel`                | `auto`                           | 更新通道：`auto` / `official` / `mirror`           | 否   |
-| `update_use_proxy`              | `false`                          | 检查与下载更新时是否走系统代理                     | 否   |
+| `update_check_mode`             | `login`                          | 自动检查更新：`login` / `daily` / `off`            | 否   |
+| `update_daily_hour`             | `9`                              | 每日检查时间（0–23 时，仅 `daily` 生效）           | 否   |
 | `ignored_update_version`        | `""`                             | 已忽略的更新版本，只有更高版本才再次提示           | 否   |
 | `schema_version`                | `1`                              | 设置结构版本，迁移链使用，不建议手改               | 否   |
 | `widget`                        | 见 `WidgetPrefs`                 | 悬浮窗偏好：置顶、锁定、贴边收起、紧凑模式、透明度 | 否   |
@@ -204,21 +204,18 @@ CI 编译通过不等于平台验收。
 - **备份默认脱敏**：`backup_redact_sensitive` 默认 `true`，导出的 JSON 备份剔除窗口标题与网页明细；需要完整备份时在「设置 → 隐私」关闭该开关。
 - 打开后窗口标题写入标题区间、网页 URL 与标题写入网页区间，标题可用 `title_exclude_patterns` 按子串排除。
 - **统计只在本机**：数据保存在 `%LocalAppData%\AppUsageTracker\`，不上传第三方服务器，无账号体系。
-- **网络访问仅用于更新**：清单 `latest.json` 来自 `https://github.com/StarAsh042/AppUsageTracker/releases/latest/download/latest.json`，`mirror` / `auto` 通道经 `https://gh-proxy.com/` 下载；更新请求默认绕过系统代理，仅在打开「更新时使用系统代理」后走代理。扩展只访问 `127.0.0.1:59598`（【静态推断】：依据 `tauri.conf.json` 的 updater endpoints、`extension/manifest.json` 的 `host_permissions` 与 `src-tauri/src/lib.rs` 中的代理判断，未做抓包验证）。
+- **网络访问仅用于更新**：白名单仅官方 GitHub Releases 与 `https://gh-proxy.com/`，按「上次可用优先、失败才切换」选择；直连与系统代理都可用，不再强制绕过代理。扩展只访问 `127.0.0.1:59598`（【静态推断】：依据 `src-tauri/src/update.rs` 的端点白名单、`extension/manifest.json` 的 `host_permissions`，未做抓包验证）。
 - 不记录键盘输入、屏幕截图或文件内容（【静态推断】：代码中未发现相关采集路径）。
 - 权限面：`src-tauri/capabilities/default.json` 的 identifier 为 `default`，作用于 `main` 与 `widget`，权限为 `core:default` 加 9 条 `core:window:allow-*`，未使用 `allow-all`；`tauri.conf.json` 的 `app.security.csp` 为限制性策略（`default-src 'self'`，仅放行 `style-src 'unsafe-inline'`）。实际使用的系统资源为 Win32 前台窗口 / 空闲 / 锁屏检测、HKCU Run 项、本地 SQLite、`127.0.0.1:59598` 回环监听。
 - 安全问题请按 [SECURITY.md](SECURITY.md) 的流程私下报告，别先开公开 Issue：可复现的细节一旦公开，受影响的是所有还在用旧版的用户。
 
 ## 自动更新
 
-- 内置 `tauri-plugin-updater`。设置中检查更新时读取 `tauri.conf.json` 配置的 `latest.json`，用内置 minisign / ed25519 公钥校验签名后下载安装。
-- 主窗口启动约 5 秒后静默检查一次更新，发现新版本在右下角提示「开始更新」与「忽略更新」；忽略的版本号写入 `ignored_update_version`，只有更高版本才再次提示。检查失败不打扰用户。
-
-- `auto`（默认）：先试官方 GitHub Releases，失败回退镜像。
-- `official`：只用官方地址。
-- `mirror`：只用 `gh-proxy.com` 镜像。
-
-检查与下载默认强制直连，需要走代理时在设置中打开「更新时使用系统代理」（`update_use_proxy`）。自动更新不提供自动降级，回退需手动下载旧版安装包覆盖安装，数据目录与 `usage.db` 保持不变（【未验证】）。
+- 内置 `tauri-plugin-updater`，签名校验使用内置 minisign / ed25519 公钥。
+- 白名单仅两条实测可用端点：官方 `latest.json` 与 `gh-proxy.com` 的 `latest-mirror.json`；按上次可用方式优先、失败才切换，成功端点写入 `update_last_working_method`。直连与系统代理都可用。
+- 自动检查在 Rust 侧调度、不依赖主窗口或 WebView：`login`（默认，启动约 5 秒后一次）、`daily`（到 `update_daily_hour` 且当天未检查时一次，日期记在 `update_last_check_date`）、`off`（关闭）。检查失败静默不打扰用户。
+- 发现新版本时通过系统右下角 Toast 提示「升级 / 忽略」并提供下载进度条，无需打开主界面；忽略的版本号写入 `ignored_update_version`，只有更高版本才再次提示。
+- 手动「检查更新」仍可使用；自动更新不提供自动降级，回退需手动下载旧版安装包覆盖安装，数据目录与 `usage.db` 保持不变（【未验证】）。
 
 ## 项目结构
 

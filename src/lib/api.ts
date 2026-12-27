@@ -81,8 +81,10 @@ export interface TrackerSettings {
   web_heartbeat_interval_secs: number;
   title_exclude_patterns: string[];
   language: string;
-  update_channel: string;
-  update_use_proxy: boolean;
+  update_check_mode: string;
+  update_daily_hour: number;
+  update_last_working_method: string;
+  update_last_check_date: string;
   ignored_update_version: string;
   schema_version: number;
   widget: WidgetPrefs;
