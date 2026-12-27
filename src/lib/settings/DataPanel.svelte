@@ -165,18 +165,30 @@
   <h3>{t('更新')}</h3>
   <div class="grid2" style="margin-bottom:12px">
     <label>
-      <span>{t('下载通道')}</span>
-      <select bind:value={settings.update_channel} onchange={onsave}>
-        <option value="auto">{t('自动（官方→镜像回退）')}</option>
-        <option value="official">{t('仅官方')}</option>
-        <option value="mirror">{t('仅镜像')}</option>
+      <span>{t('自动检查更新')}</span>
+      <select bind:value={settings.update_check_mode} onchange={onsave}>
+        <option value="login">{t('登录系统')}</option>
+        <option value="daily">{t('每天固定时间')}</option>
+        <option value="off">{t('关闭')}</option>
       </select>
     </label>
+    {#if settings.update_check_mode === 'daily'}
+      <label>
+        <span>{t('检查时间（时）')}</span>
+        <input
+          type="number"
+          min="0"
+          max="23"
+          value={settings.update_daily_hour}
+          onchange={(e) => {
+            const n = Number((e.currentTarget as HTMLInputElement).value);
+            settings.update_daily_hour = Number.isInteger(n) ? Math.min(23, Math.max(0, n)) : 9;
+            onsave();
+          }}
+        />
+      </label>
+    {/if}
   </div>
-  <label class="check-row" style="margin-bottom:12px">
-    <input type="checkbox" bind:checked={settings.update_use_proxy} onchange={onsave} />
-    <span>{t('更新时使用系统代理（默认关闭：强制直连、跳过代理）')}</span>
-  </label>
   <div class="row-actions">
     <button class="ghost" disabled={updateChecking} onclick={checkUpdateNow}>
       {updateChecking ? t('检查中') + '…' : t('检查更新')}

@@ -16,6 +16,7 @@ mod sync;
 mod timeline;
 mod tray;
 mod update;
+mod update_toast;
 mod version_info;
 mod windows;
 
@@ -255,6 +256,8 @@ pub fn run() {
             settings::set_app_display_name,
             update::check_update,
             update::install_update,
+            update::start_update_download,
+            update::install_downloaded_update,
             reports::get_top_titles,
             reports::get_top_web,
             ext_install::get_extension_path,
@@ -422,6 +425,8 @@ pub fn run() {
 
             monitor::purge_expired(&handle);
             api_server::spawn_api_server(&handle);
+            update::start_update_scheduler(handle.clone());
+            update_toast::init_update_toasts(&handle);
 
             // --smoke N：无界面监控 N 秒后落库、写摘要并退出（供自动化验证）
             if let Some(secs) = std::env::args()
