@@ -237,7 +237,10 @@ async fn run_auto_check(app: &AppHandle, today: &str) {
     let result = check_with_methods(app).await;
     let (update, _method) = match result {
         Ok(v) => v,
-        Err(AppError { code, .. }) if code == "update-latest" => return,
+        Err(AppError {
+            code: "update-latest",
+            ..
+        }) => return,
         Err(e) => {
             log::warn!("自动检查更新失败（静默）: {e}");
             return;

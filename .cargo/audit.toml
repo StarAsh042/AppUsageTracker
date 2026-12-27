@@ -1,0 +1,4 @@
+# zbus 5.19.0 是 Linux D-Bus 的间接依赖（Windows 构建不编译），RUSTSEC-2026-0724
+# 仅影响 D-Bus 通讯；修复需升级到不兼容的 zbus 6.9.0，须等上游依赖跟进。
+[advisories]
+ignore = ["RUSTSEC-2026-0724"]
