@@ -56,12 +56,18 @@ pub struct TrackerSettings {
     /// 界面语言：system（=中文）/ en。
     #[serde(default)]
     pub language: String,
-    /// 更新下载通道：auto（官方→镜像回退）/ official / mirror。
+    /// 自动检查更新频率：login（登录系统）/ daily（每天 X 点）/ off（关闭）。
+    #[serde(default = "default_update_check_mode")]
+    pub update_check_mode: String,
+    /// daily 模式下的检查小时（0–23）。
+    #[serde(default = "default_update_daily_hour")]
+    pub update_daily_hour: u32,
+    /// 上次验证可用的更新端点：official / gh-proxy（空 = 未记忆）。
     #[serde(default)]
-    pub update_channel: String,
-    /// 更新是否使用系统代理（默认关闭 = 强制跳过代理，直连）。
+    pub update_last_working_method: String,
+    /// daily 模式最近一次检查日期（YYYY-MM-DD，避免同日重复检查）。
     #[serde(default)]
-    pub update_use_proxy: bool,
+    pub update_last_check_date: String,
     /// 已忽略的更新版本：只有更高版本才再次弹窗提示。
     #[serde(default)]
     pub ignored_update_version: String,
@@ -96,6 +102,14 @@ fn default_schema_version() -> u32 {
 
 fn default_web_interval() -> u32 {
     10
+}
+
+fn default_update_check_mode() -> String {
+    "login".to_string()
+}
+
+fn default_update_daily_hour() -> u32 {
+    9
 }
 
 /// 备份保留份数上限，超出即视为用户填错。
@@ -224,8 +238,10 @@ impl Default for TrackerSettings {
             web_heartbeat_interval_secs: 10,
             title_exclude_patterns: Default::default(),
             language: "system".to_string(),
-            update_channel: "auto".to_string(),
-            update_use_proxy: false,
+            update_check_mode: default_update_check_mode(),
+            update_daily_hour: default_update_daily_hour(),
+            update_last_working_method: String::new(),
+            update_last_check_date: String::new(),
             ignored_update_version: String::new(),
             schema_version: 1,
             widget: Default::default(),
