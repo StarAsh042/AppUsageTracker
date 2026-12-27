@@ -15,7 +15,7 @@ rust-i18n = "4"
 url = "2"
 semver = "1"
 tokio = { version = "1", features = ["time"] }
- reqwest = { version = "0.13", features = ["stream"] }
+reqwest = { version = "0.13", features = ["stream"] }
 tauri-plugin-global-shortcut = "2"
 lnk = "0.7"
 encoding_rs = "0.8"
@@ -39,6 +39,7 @@ windows = { workspace = true, features = [
   "Win32_UI_WindowsAndMessaging",
 ] }
 winreg = "0.56"
+tauri-winrt-notification = "0.8"
 
 [lib]
 name = "app_usage_tracker_lib"

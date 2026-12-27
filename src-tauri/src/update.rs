@@ -166,8 +166,6 @@ pub(crate) fn remember_update_attempt(
 }
 
 /// 忽略某个版本：写入 ignored_update_version，同版本不再弹窗。
-// PR3 接入系统通知「忽略」按钮后调用。
-#[allow(dead_code)]
 pub(crate) fn ignore_version(app: &AppHandle, version: &str) {
     let st = app.state::<AppState>();
     st.settings.lock_or_recover().ignored_update_version = version.to_string();
@@ -212,6 +210,15 @@ pub fn emit_progress(app: &AppHandle, p: &DownloadProgress) {
     let mut payload = p.clone();
     payload.percent = progress_percent(p.downloaded, p.total);
     let _ = app.emit("update://progress", &payload);
+    crate::update_toast::show_update_progress(app, &payload);
+    match payload.stage {
+        "ready" => crate::update_toast::show_update_ready(app, &payload.version),
+        "error" => crate::update_toast::show_update_error(
+            app,
+            payload.message.as_deref().unwrap_or("更新下载失败"),
+        ),
+        _ => {}
+    }
 }
 
 fn version_file_stem(version: &str) -> String {
@@ -584,7 +591,7 @@ async fn run_auto_check(app: &AppHandle, today: &str) {
     };
     if should_prompt_update(&update.version, &current, &ignored) {
         log::info!("发现可用更新 v{}", update.version);
-        // PR3 在此接入系统右下角 Toast 与「升级 / 忽略」按钮。
+        crate::update_toast::show_update_available(app, &update.version);
     }
 }
 
