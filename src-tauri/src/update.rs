@@ -5,7 +5,10 @@
 
 use chrono::{Local, Timelike};
 use serde::Serialize;
-use tauri::{AppHandle, Manager};
+use std::io::Write;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
+use tauri::{AppHandle, Emitter, Manager};
 use tauri_plugin_updater::{Update, UpdaterExt};
 
 use crate::error::AppError;
@@ -17,6 +20,9 @@ const OFFICIAL_LATEST: &str =
 const MIRROR_LATEST: &str = "https://gh-proxy.com/https://github.com/StarAsh042/AppUsageTracker/releases/latest/download/latest-mirror.json";
 const GH_PROXY_PREFIX: &str = "https://gh-proxy.com/";
 const SCHEDULER_TICK_SECS: u64 = 60;
+const MAX_DOWNLOAD_ATTEMPTS: u8 = 4;
+const PROGRESS_STEP_BYTES: u64 = 256 * 1024;
+static UPDATE_DOWNLOADING: AtomicBool = AtomicBool::new(false);
 
 /// 已验证可用的更新端点。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -191,6 +197,330 @@ pub async fn install_update(app: AppHandle) -> Result<(), AppError> {
     Ok(())
 }
 
+/// 下载进度事件载荷，供原生 Toast 与设置页订阅。
+#[derive(Serialize, Clone, Debug)]
+pub struct DownloadProgress {
+    pub stage: &'static str,
+    pub version: String,
+    pub downloaded: u64,
+    pub total: Option<u64>,
+    pub percent: f32,
+    pub message: Option<String>,
+}
+
+pub fn emit_progress(app: &AppHandle, p: &DownloadProgress) {
+    let mut payload = p.clone();
+    payload.percent = progress_percent(p.downloaded, p.total);
+    let _ = app.emit("update://progress", &payload);
+}
+
+fn version_file_stem(version: &str) -> String {
+    version
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-') {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect()
+}
+
+fn url_hash(url: &url::Url) -> u64 {
+    // FNV-1a 64：仅用于区分同一版本的下载 URL，不用于安全校验。
+    let mut h: u64 = 0xcbf29ce484222325;
+    for b in url.as_str().as_bytes() {
+        h ^= u64::from(*b);
+        h = h.wrapping_mul(0x100000001b3);
+    }
+    h
+}
+
+pub fn part_path(
+    app: &AppHandle,
+    version: &str,
+    url: &url::Url,
+) -> Result<std::path::PathBuf, AppError> {
+    let st = app.state::<AppState>();
+    let dir = st.settings.lock_or_recover().data_directory.clone();
+    Ok(std::path::PathBuf::from(dir).join("updates").join(format!(
+        "{}-{:.016x}.part",
+        version_file_stem(version),
+        url_hash(url)
+    )))
+}
+
+/// 解析 `Content-Range: bytes start-end/total`，`*` 表示总长度未知。
+pub fn parse_content_range(header: &str) -> Option<u64> {
+    let rest = header.trim().strip_prefix("bytes ")?;
+    let (_, total) = rest.split_once('/')?;
+    if total == "*" {
+        return None;
+    }
+    total.parse::<u64>().ok()
+}
+
+pub fn progress_percent(downloaded: u64, total: Option<u64>) -> f32 {
+    match total {
+        Some(t) if t > 0 => ((downloaded as f64 / t as f64) * 100.0).clamp(0.0, 100.0) as f32,
+        _ => 0.0,
+    }
+}
+
+/// 启动可断点续传的后台下载，立即返回；完成后发 `update://progress` 的 ready 事件。
+#[tauri::command]
+pub async fn start_update_download(app: AppHandle) -> Result<(), AppError> {
+    if UPDATE_DOWNLOADING
+        .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+        .is_err()
+    {
+        return Ok(());
+    }
+    let (update, method) = match check_with_methods(&app).await {
+        Ok(v) => v,
+        Err(e) => {
+            UPDATE_DOWNLOADING.store(false, Ordering::Release);
+            return Err(e);
+        }
+    };
+    let url = match rewrite_asset_url(&update.download_url, method) {
+        Ok(u) => u,
+        Err(e) => {
+            UPDATE_DOWNLOADING.store(false, Ordering::Release);
+            return Err(e);
+        }
+    };
+    let version = update.version;
+    tauri::async_runtime::spawn(async move {
+        download_update(app, version, url).await;
+        UPDATE_DOWNLOADING.store(false, Ordering::Release);
+    });
+    Ok(())
+}
+
+fn emit_download_error(app: &AppHandle, version: &str, message: impl Into<String>) {
+    emit_progress(
+        app,
+        &DownloadProgress {
+            stage: "error",
+            version: version.to_string(),
+            downloaded: 0,
+            total: None,
+            percent: 0.0,
+            message: Some(message.into()),
+        },
+    );
+}
+
+async fn download_update(app: AppHandle, version: String, url: url::Url) {
+    let part = match part_path(&app, &version, &url) {
+        Ok(p) => p,
+        Err(e) => {
+            emit_download_error(&app, &version, e.message);
+            return;
+        }
+    };
+    if let Some(parent) = part.parent() {
+        if let Err(e) = std::fs::create_dir_all(parent) {
+            emit_download_error(&app, &version, format!("创建下载目录失败: {e}"));
+            return;
+        }
+    }
+    let client = reqwest::Client::new();
+    for attempt in 1..=MAX_DOWNLOAD_ATTEMPTS {
+        let existing = std::fs::metadata(&part).map(|m| m.len()).unwrap_or(0);
+        let mut builder = client.get(url.clone());
+        if existing > 0 {
+            builder = builder.header("Range", format!("bytes={existing}-"));
+        }
+        let mut resp = match builder.send().await {
+            Ok(r) => r,
+            Err(e) => {
+                log::warn!("更新包请求失败（第 {attempt} 次）: {e}");
+                emit_download_error(&app, &version, format!("网络异常，保留断点: {e}"));
+                tokio::time::sleep(Duration::from_secs(2)).await;
+                continue;
+            }
+        };
+        let status = resp.status();
+        if status.as_u16() == 416 && existing > 0 {
+            // 可能已完整下载，先校验；若不通过则清空重来。
+            if verify_part(&app, &version, &part).await {
+                return;
+            }
+            let _ = std::fs::remove_file(&part);
+            continue;
+        }
+        if !status.is_success() {
+            emit_download_error(&app, &version, format!("下载失败 HTTP {status}"));
+            tokio::time::sleep(Duration::from_secs(2)).await;
+            continue;
+        }
+        let mut start = existing;
+        if status.as_u16() == 200 && existing > 0 {
+            // 服务端忽略 Range：从头重写而不是把新内容追加到旧断点后面。
+            start = 0;
+            if let Err(e) = std::fs::write(&part, b"") {
+                emit_download_error(&app, &version, format!("重置断点失败: {e}"));
+                return;
+            }
+        }
+        let cl = resp
+            .headers()
+            .get(reqwest::header::CONTENT_LENGTH)
+            .and_then(|v| v.to_str().ok())
+            .and_then(|v| v.parse::<u64>().ok());
+        let total = resp
+            .headers()
+            .get(reqwest::header::CONTENT_RANGE)
+            .and_then(|v| v.to_str().ok())
+            .and_then(parse_content_range)
+            .or_else(|| cl.map(|n| start + n));
+        let mut file = match std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&part)
+        {
+            Ok(f) => f,
+            Err(e) => {
+                emit_download_error(&app, &version, format!("打开下载文件失败: {e}"));
+                return;
+            }
+        };
+        let mut downloaded = start;
+        let mut last_emit = downloaded;
+        let mut last_at = Instant::now();
+        emit_progress(
+            &app,
+            &DownloadProgress {
+                stage: "downloading",
+                version: version.clone(),
+                downloaded,
+                total,
+                percent: 0.0,
+                message: None,
+            },
+        );
+        let mut stream_err = None;
+        loop {
+            match resp.chunk().await {
+                Ok(Some(chunk)) => {
+                    if let Err(e) = file.write_all(&chunk) {
+                        stream_err = Some(format!("写入下载文件失败: {e}"));
+                        break;
+                    }
+                    downloaded += chunk.len() as u64;
+                    if downloaded - last_emit >= PROGRESS_STEP_BYTES
+                        || last_at.elapsed() >= Duration::from_millis(300)
+                    {
+                        emit_progress(
+                            &app,
+                            &DownloadProgress {
+                                stage: "downloading",
+                                version: version.clone(),
+                                downloaded,
+                                total,
+                                percent: 0.0,
+                                message: None,
+                            },
+                        );
+                        last_emit = downloaded;
+                        last_at = Instant::now();
+                    }
+                }
+                Ok(None) => break,
+                Err(e) => {
+                    stream_err = Some(format!("下载中断，保留断点: {e}"));
+                    break;
+                }
+            }
+        }
+        drop(file);
+        if let Some(msg) = stream_err {
+            log::warn!("更新包下载中断（第 {attempt} 次）: {msg}");
+            emit_download_error(&app, &version, msg);
+            tokio::time::sleep(Duration::from_secs(2)).await;
+            continue;
+        }
+        emit_progress(
+            &app,
+            &DownloadProgress {
+                stage: "downloading",
+                version: version.clone(),
+                downloaded,
+                total: Some(downloaded),
+                percent: 0.0,
+                message: None,
+            },
+        );
+        if verify_part(&app, &version, &part).await {
+            return;
+        }
+        let _ = std::fs::remove_file(&part);
+    }
+    emit_download_error(&app, &version, "下载重试次数已用尽，请稍后重试");
+}
+
+async fn verify_part(app: &AppHandle, version: &str, part: &std::path::Path) -> bool {
+    let bytes = match std::fs::read(part) {
+        Ok(b) if !b.is_empty() => b,
+        _ => return false,
+    };
+    let (update, _) = match check_with_methods(app).await {
+        Ok(v) => v,
+        Err(e) => {
+            emit_download_error(app, version, e.message);
+            return false;
+        }
+    };
+    if update.version != version || update.verify(&bytes).is_err() {
+        emit_download_error(app, version, "更新包签名校验失败，已丢弃缓存");
+        return false;
+    }
+    emit_progress(
+        app,
+        &DownloadProgress {
+            stage: "ready",
+            version: version.to_string(),
+            downloaded: bytes.len() as u64,
+            total: Some(bytes.len() as u64),
+            percent: 0.0,
+            message: None,
+        },
+    );
+    true
+}
+
+/// 从已校验的 `.part` 缓存安装；Windows 上会启动安装程序并退出当前进程。
+#[tauri::command]
+pub async fn install_downloaded_update(app: AppHandle, version: String) -> Result<(), AppError> {
+    let st = app.state::<AppState>();
+    let dir = std::path::PathBuf::from(st.settings.lock_or_recover().data_directory.clone())
+        .join("updates");
+    let stem = version_file_stem(&version);
+    let part = std::fs::read_dir(&dir)
+        .map_err(|e| AppError::new("update-install", format!("找不到已下载更新包: {e}")))?
+        .flatten()
+        .map(|e| e.path())
+        .find(|p| {
+            let name = p.file_name().and_then(|n| n.to_str()).unwrap_or("");
+            name.starts_with(&format!("{stem}-")) && name.ends_with(".part")
+        })
+        .ok_or_else(|| AppError::new("update-install", "更新包尚未下载完成"))?;
+    let bytes = std::fs::read(&part)?;
+    let (update, _) = check_with_methods(&app).await?;
+    if update.version != version {
+        return Err(AppError::new(
+            "update-install",
+            "可用更新版本已变化，请重新下载",
+        ));
+    }
+    update
+        .install(&bytes)
+        .map_err(|e| AppError::new("update-install", format!("安装更新失败: {e}")))
+}
+
 /// 自动检查调度（在 setup 中启动，不依赖主窗口与 WebView）。
 pub fn start_update_scheduler(app: AppHandle) {
     tauri::async_runtime::spawn(async move {
@@ -310,5 +640,28 @@ mod tests {
         assert!(!should_prompt_update("0.10.0", "0.9.0", "0.10.0"));
         assert!(should_prompt_update("0.11.0", "0.9.0", "0.10.0"));
         assert!(!should_prompt_update("banana", "0.9.0", ""));
+    }
+
+    #[test]
+    fn content_range_解析总长度与未知长度() {
+        assert_eq!(parse_content_range("bytes 100-199/500"), Some(500));
+        assert_eq!(parse_content_range("bytes 100-199/*"), None);
+        assert_eq!(parse_content_range("invalid"), None);
+    }
+
+    #[test]
+    fn 进度百分比始终落在零到一百() {
+        assert_eq!(progress_percent(50, Some(200)), 25.0);
+        assert_eq!(progress_percent(300, Some(200)), 100.0);
+        assert_eq!(progress_percent(50, None), 0.0);
+    }
+
+    #[test]
+    fn 版本文件名只保留安全字符且不同链接哈希不同() {
+        assert_eq!(version_file_stem("0.10.0-beta.1"), "0.10.0-beta.1");
+        assert_eq!(version_file_stem("a/b\\c"), "a_b_c");
+        let a = url::Url::parse("https://github.com/a.exe").unwrap();
+        let b = url::Url::parse("https://gh-proxy.com/https://github.com/a.exe").unwrap();
+        assert_ne!(url_hash(&a), url_hash(&b));
     }
 }
