@@ -10,7 +10,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use tauri::AppHandle;
 
-use crate::update::DownloadProgress;
+use crate::update::{DownloadProgress, UpdateStage};
 
 #[cfg(windows)]
 const PROGRESS_TOAST_INTERVAL_MS: u64 = 1000;
@@ -172,7 +172,7 @@ mod platform {
     }
 
     pub fn show_update_progress(app: &AppHandle, p: &DownloadProgress) {
-        if p.stage != "downloading" {
+        if p.stage != UpdateStage::Downloading {
             return;
         }
         let now = now_ms();
@@ -333,14 +333,13 @@ mod tests {
 
     #[test]
     fn 进度文案包含百分比与下载量() {
-        let p = DownloadProgress {
-            stage: "downloading",
-            version: "0.10.0".into(),
-            downloaded: 1024 * 1024,
-            total: Some(4 * 1024 * 1024),
-            percent: 25.0,
-            message: None,
-        };
+        let p = DownloadProgress::new(
+            UpdateStage::Downloading,
+            "0.10.0",
+            1024 * 1024,
+            Some(4 * 1024 * 1024),
+            None,
+        );
         assert_eq!(format_progress_text(&p), "25% · 1.0 MB / 4.0 MB");
     }
 }

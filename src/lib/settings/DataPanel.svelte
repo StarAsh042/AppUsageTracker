@@ -1,5 +1,7 @@
 <script lang="ts">
-  import { api, type TrackerSettings, type UpdateInfo, type DbMaintenance } from '../api';
+  import { onDestroy } from 'svelte';
+  import { listen } from '@tauri-apps/api/event';
+  import { api, type TrackerSettings, type UpdateInfo, type DbMaintenance, type UpdateProgress } from '../api';
   import { lang, translate } from '../i18n';
   import { errCode, errText } from '../errors';
 
@@ -20,12 +22,23 @@
   let updateStatus = $state('');
   let updateChecking = $state(false);
   let updateInstalling = $state(false);
+  let updatePercent = $state(0);
+  let unlistenProgress: (() => void) | undefined;
   let fileInput: HTMLInputElement | undefined = $state();
   let maint = $state<DbMaintenance | null>(null);
   let maintBusy = $state(false);
   let maintError = $state('');
 
   const t = $derived((key: string, params?: Record<string, string | number>) => translate($lang, key, params));
+
+  function cleanupProgressListener() {
+    if (unlistenProgress) {
+      unlistenProgress();
+      unlistenProgress = undefined;
+    }
+  }
+
+  onDestroy(cleanupProgressListener);
 
   $effect(() => {
     (async () => {
@@ -150,13 +163,47 @@
   }
 
   async function installNow() {
+    if (updateInstalling || !updateInfo) return;
+    const version = updateInfo.version;
     updateInstalling = true;
+    updateStatus = '';
+    updatePercent = 0;
+    let handled = false;
     try {
-      await api.installUpdate();
+      cleanupProgressListener();
+      const unlisten = await listen<UpdateProgress>('update://progress', (event) => {
+        const p = event.payload;
+        if (p.version !== version) return;
+        if (p.stage === 'downloading') {
+          updatePercent = p.percent;
+          return;
+        }
+        if (handled) return;
+        handled = true;
+        if (p.stage === 'error') {
+          updateStatus = `${t('更新失败')}: ${p.message ?? ''}`;
+          updateInstalling = false;
+          cleanupProgressListener();
+          return;
+        }
+        updatePercent = 100;
+        void api.installDownloadedUpdate(version).catch((e) => {
+          updateStatus =
+            errCode(e) === 'update-latest'
+              ? t('当前已是最新版本')
+              : `${t('更新失败')}: ${errText(e)}`;
+          updateInstalling = false;
+          cleanupProgressListener();
+        });
+      });
+      unlistenProgress = unlisten;
+      await api.startUpdateDownload();
     } catch (e) {
+      handled = true;
       // 已经是最新版本不是故障，别把它显示成「更新失败」。
       updateStatus = errCode(e) === 'update-latest' ? t('当前已是最新版本') : `${t('更新失败')}: ${errText(e)}`;
       updateInstalling = false;
+      cleanupProgressListener();
     }
   }
 </script>
@@ -199,7 +246,7 @@
         {#if updateInfo.notes}· {updateInfo.notes}{/if}
       </span>
       <button class="primary" disabled={updateInstalling} onclick={installNow}>
-        {updateInstalling ? t('下载安装中') + '…' : t('立即更新')}
+        {updateInstalling ? `${t('下载安装中')}… ${Math.round(updatePercent)}%` : t('立即更新')}
       </button>
     {:else if updateStatus}
       <span class="hint">{updateStatus}</span>

@@ -231,7 +231,8 @@ export const api = {
   getTopTitles: (from: string, to: string, limit: number) => invoke<TopTitle[]>('get_top_titles', { from, to, limit }),
   getTopWeb: (from: string, to: string, limit: number) => invoke<TopWeb[]>('get_top_web', { from, to, limit }),
   checkUpdate: () => invoke<UpdateInfo | null>('check_update'),
-  installUpdate: () => invoke<void>('install_update'),
+  startUpdateDownload: () => invoke<void>('start_update_download'),
+  installDownloadedUpdate: (version: string) => invoke<void>('install_downloaded_update', { version }),
   updateWidgetSettings: (widget: WidgetPrefs) => invoke<void>('update_widget_settings', { widget }),
   exportBackupJson: () => invoke<string>('export_backup_json'),
   importBackupJson: () => invoke<string>('import_backup_json'),
@@ -270,6 +271,17 @@ export interface UpdateInfo {
   version: string;
   notes: string;
   date: string;
+}
+
+export type UpdateStage = 'downloading' | 'ready' | 'error';
+
+export interface UpdateProgress {
+  stage: UpdateStage;
+  version: string;
+  downloaded: number;
+  total: number | null;
+  percent: number;
+  message: string | null;
 }
 
 export const CATEGORY_PALETTE = [
