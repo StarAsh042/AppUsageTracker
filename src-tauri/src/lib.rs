@@ -258,7 +258,6 @@ pub fn run() {
             settings::exclude_app,
             settings::set_app_display_name,
             update::check_update,
-            update::install_update,
             update::start_update_download,
             update::install_downloaded_update,
             reports::get_top_titles,

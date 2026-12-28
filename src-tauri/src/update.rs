@@ -182,23 +182,19 @@ pub async fn check_update(app: AppHandle) -> Result<Option<UpdateInfo>, AppError
     }))
 }
 
-#[tauri::command]
-pub async fn install_update(app: AppHandle) -> Result<(), AppError> {
-    let (mut update, method) = check_with_methods(&app).await?;
-    update.download_url = rewrite_asset_url(&update.download_url, method)?;
-    let version = update.version.clone();
-    update
-        .download_and_install(|_, _| {}, || {})
-        .await
-        .map_err(|e| AppError::new("update-install", format!("安装更新失败: {e}")))?;
-    log::info!("已更新到 {version}，应用即将重启");
-    Ok(())
+/// 更新下载状态机的阶段；serde 输出与前端 `UpdateStage` 约定一致。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum UpdateStage {
+    Downloading,
+    Ready,
+    Error,
 }
 
 /// 下载进度事件载荷，供原生 Toast 与设置页订阅。
 #[derive(Serialize, Clone, Debug)]
 pub struct DownloadProgress {
-    pub stage: &'static str,
+    pub stage: UpdateStage,
     pub version: String,
     pub downloaded: u64,
     pub total: Option<u64>,
@@ -206,18 +202,35 @@ pub struct DownloadProgress {
     pub message: Option<String>,
 }
 
+impl DownloadProgress {
+    pub fn new(
+        stage: UpdateStage,
+        version: impl Into<String>,
+        downloaded: u64,
+        total: Option<u64>,
+        message: Option<String>,
+    ) -> Self {
+        Self {
+            stage,
+            version: version.into(),
+            downloaded,
+            total,
+            percent: progress_percent(downloaded, total),
+            message,
+        }
+    }
+}
+
 pub fn emit_progress(app: &AppHandle, p: &DownloadProgress) {
-    let mut payload = p.clone();
-    payload.percent = progress_percent(p.downloaded, p.total);
-    let _ = app.emit("update://progress", &payload);
-    crate::update_toast::show_update_progress(app, &payload);
-    match payload.stage {
-        "ready" => crate::update_toast::show_update_ready(app, &payload.version),
-        "error" => crate::update_toast::show_update_error(
+    let _ = app.emit("update://progress", p);
+    crate::update_toast::show_update_progress(app, p);
+    match p.stage {
+        UpdateStage::Ready => crate::update_toast::show_update_ready(app, &p.version),
+        UpdateStage::Error => crate::update_toast::show_update_error(
             app,
-            payload.message.as_deref().unwrap_or("更新下载失败"),
+            p.message.as_deref().unwrap_or("更新下载失败"),
         ),
-        _ => {}
+        UpdateStage::Downloading => {}
     }
 }
 
@@ -258,6 +271,42 @@ pub fn part_path(
     )))
 }
 
+/// `.part` 旁的元数据侧车路径：`<name>.part.json`。
+fn sidecar_path(part: &std::path::Path) -> std::path::PathBuf {
+    let mut os = part.as_os_str().to_os_string();
+    os.push(".json");
+    std::path::PathBuf::from(os)
+}
+
+fn part_from_sidecar(sidecar: &std::path::Path) -> std::path::PathBuf {
+    let text = sidecar.to_string_lossy();
+    let base = text.strip_suffix(".json").unwrap_or(&text);
+    std::path::PathBuf::from(base)
+}
+
+/// 先写临时文件再重命名，避免进程中断留下半截 JSON。
+fn write_update_sidecar(
+    part: &std::path::Path,
+    raw_json: &serde_json::Value,
+) -> Result<(), AppError> {
+    let sidecar = sidecar_path(part);
+    if let Some(parent) = sidecar.parent() {
+        std::fs::create_dir_all(parent)
+            .map_err(|e| AppError::new("update-cache", format!("创建下载目录失败: {e}")))?;
+    }
+    let data = serde_json::to_vec(raw_json)
+        .map_err(|e| AppError::new("update-cache", format!("序列化更新元数据失败: {e}")))?;
+    let tmp = sidecar.with_extension("json.tmp");
+    std::fs::write(&tmp, data)
+        .map_err(|e| AppError::new("update-cache", format!("写入更新元数据失败: {e}")))?;
+    if sidecar.exists() {
+        let _ = std::fs::remove_file(&sidecar);
+    }
+    std::fs::rename(&tmp, &sidecar)
+        .map_err(|e| AppError::new("update-cache", format!("保存更新元数据失败: {e}")))?;
+    Ok(())
+}
+
 /// 解析 `Content-Range: bytes start-end/total`，`*` 表示总长度未知。
 pub fn parse_content_range(header: &str) -> Option<u64> {
     let rest = header.trim().strip_prefix("bytes ")?;
@@ -284,43 +333,38 @@ pub async fn start_update_download(app: AppHandle) -> Result<(), AppError> {
     {
         return Ok(());
     }
-    let (update, method) = match check_with_methods(&app).await {
-        Ok(v) => v,
+    let prepared = async {
+        let (update, method) = check_with_methods(&app).await?;
+        let url = rewrite_asset_url(&update.download_url, method)?;
+        let part = part_path(&app, &update.version, &url)?;
+        write_update_sidecar(&part, &update.raw_json)?;
+        Ok::<_, AppError>((update, url))
+    }
+    .await;
+    match prepared {
+        Ok((update, url)) => {
+            tauri::async_runtime::spawn(async move {
+                download_update(app, update, url).await;
+                UPDATE_DOWNLOADING.store(false, Ordering::Release);
+            });
+            Ok(())
+        }
         Err(e) => {
             UPDATE_DOWNLOADING.store(false, Ordering::Release);
-            return Err(e);
+            Err(e)
         }
-    };
-    let url = match rewrite_asset_url(&update.download_url, method) {
-        Ok(u) => u,
-        Err(e) => {
-            UPDATE_DOWNLOADING.store(false, Ordering::Release);
-            return Err(e);
-        }
-    };
-    let version = update.version;
-    tauri::async_runtime::spawn(async move {
-        download_update(app, version, url).await;
-        UPDATE_DOWNLOADING.store(false, Ordering::Release);
-    });
-    Ok(())
+    }
 }
 
 fn emit_download_error(app: &AppHandle, version: &str, message: impl Into<String>) {
     emit_progress(
         app,
-        &DownloadProgress {
-            stage: "error",
-            version: version.to_string(),
-            downloaded: 0,
-            total: None,
-            percent: 0.0,
-            message: Some(message.into()),
-        },
+        &DownloadProgress::new(UpdateStage::Error, version, 0, None, Some(message.into())),
     );
 }
 
-async fn download_update(app: AppHandle, version: String, url: url::Url) {
+async fn download_update(app: AppHandle, update: Update, url: url::Url) {
+    let version = update.version.clone();
     let part = match part_path(&app, &version, &url) {
         Ok(p) => p,
         Err(e) => {
@@ -345,7 +389,6 @@ async fn download_update(app: AppHandle, version: String, url: url::Url) {
             Ok(r) => r,
             Err(e) => {
                 log::warn!("更新包请求失败（第 {attempt} 次）: {e}");
-                emit_download_error(&app, &version, format!("网络异常，保留断点: {e}"));
                 tokio::time::sleep(Duration::from_secs(2)).await;
                 continue;
             }
@@ -353,14 +396,14 @@ async fn download_update(app: AppHandle, version: String, url: url::Url) {
         let status = resp.status();
         if status.as_u16() == 416 && existing > 0 {
             // 可能已完整下载，先校验；若不通过则清空重来。
-            if verify_part(&app, &version, &part).await {
+            if verify_part(&app, &update, &version, &part) {
                 return;
             }
             let _ = std::fs::remove_file(&part);
             continue;
         }
         if !status.is_success() {
-            emit_download_error(&app, &version, format!("下载失败 HTTP {status}"));
+            log::warn!("更新包下载失败 HTTP {status}（第 {attempt} 次）");
             tokio::time::sleep(Duration::from_secs(2)).await;
             continue;
         }
@@ -400,14 +443,13 @@ async fn download_update(app: AppHandle, version: String, url: url::Url) {
         let mut last_at = Instant::now();
         emit_progress(
             &app,
-            &DownloadProgress {
-                stage: "downloading",
-                version: version.clone(),
+            &DownloadProgress::new(
+                UpdateStage::Downloading,
+                version.clone(),
                 downloaded,
                 total,
-                percent: 0.0,
-                message: None,
-            },
+                None,
+            ),
         );
         let mut stream_err = None;
         loop {
@@ -423,14 +465,13 @@ async fn download_update(app: AppHandle, version: String, url: url::Url) {
                     {
                         emit_progress(
                             &app,
-                            &DownloadProgress {
-                                stage: "downloading",
-                                version: version.clone(),
+                            &DownloadProgress::new(
+                                UpdateStage::Downloading,
+                                version.clone(),
                                 downloaded,
                                 total,
-                                percent: 0.0,
-                                message: None,
-                            },
+                                None,
+                            ),
                         );
                         last_emit = downloaded;
                         last_at = Instant::now();
@@ -446,22 +487,20 @@ async fn download_update(app: AppHandle, version: String, url: url::Url) {
         drop(file);
         if let Some(msg) = stream_err {
             log::warn!("更新包下载中断（第 {attempt} 次）: {msg}");
-            emit_download_error(&app, &version, msg);
             tokio::time::sleep(Duration::from_secs(2)).await;
             continue;
         }
         emit_progress(
             &app,
-            &DownloadProgress {
-                stage: "downloading",
-                version: version.clone(),
+            &DownloadProgress::new(
+                UpdateStage::Downloading,
+                version.clone(),
                 downloaded,
-                total: Some(downloaded),
-                percent: 0.0,
-                message: None,
-            },
+                Some(downloaded),
+                None,
+            ),
         );
-        if verify_part(&app, &version, &part).await {
+        if verify_part(&app, &update, &version, &part) {
             return;
         }
         let _ = std::fs::remove_file(&part);
@@ -469,63 +508,127 @@ async fn download_update(app: AppHandle, version: String, url: url::Url) {
     emit_download_error(&app, &version, "下载重试次数已用尽，请稍后重试");
 }
 
-async fn verify_part(app: &AppHandle, version: &str, part: &std::path::Path) -> bool {
+/// 离线校验给定 Update 与缓存字节；不联网，通过后发出 ready 事件。
+fn verify_part(app: &AppHandle, update: &Update, version: &str, part: &std::path::Path) -> bool {
     let bytes = match std::fs::read(part) {
         Ok(b) if !b.is_empty() => b,
         _ => return false,
     };
-    let (update, _) = match check_with_methods(app).await {
-        Ok(v) => v,
-        Err(e) => {
-            emit_download_error(app, version, e.message);
-            return false;
-        }
-    };
     if update.version != version || update.verify(&bytes).is_err() {
-        emit_download_error(app, version, "更新包签名校验失败，已丢弃缓存");
         return false;
     }
     emit_progress(
         app,
-        &DownloadProgress {
-            stage: "ready",
-            version: version.to_string(),
-            downloaded: bytes.len() as u64,
-            total: Some(bytes.len() as u64),
-            percent: 0.0,
-            message: None,
-        },
+        &DownloadProgress::new(
+            UpdateStage::Ready,
+            version,
+            bytes.len() as u64,
+            Some(bytes.len() as u64),
+            None,
+        ),
     );
     true
 }
 
-/// 从已校验的 `.part` 缓存安装；Windows 上会启动安装程序并退出当前进程。
-#[tauri::command]
-pub async fn install_downloaded_update(app: AppHandle, version: String) -> Result<(), AppError> {
-    let st = app.state::<AppState>();
-    let dir = std::path::PathBuf::from(st.settings.lock_or_recover().data_directory.clone())
-        .join("updates");
-    let stem = version_file_stem(&version);
-    let part = std::fs::read_dir(&dir)
-        .map_err(|e| AppError::new("update-install", format!("找不到已下载更新包: {e}")))?
-        .flatten()
-        .map(|e| e.path())
-        .find(|p| {
-            let name = p.file_name().and_then(|n| n.to_str()).unwrap_or("");
-            name.starts_with(&format!("{stem}-")) && name.ends_with(".part")
-        })
-        .ok_or_else(|| AppError::new("update-install", "更新包尚未下载完成"))?;
-    let bytes = std::fs::read(&part)?;
-    let (update, _) = check_with_methods(&app).await?;
-    if update.version != version {
+/// 扫描 updates 目录中与指定版本匹配、且 .part 与侧车成对存在的候选，按文件名排序。
+fn collect_install_candidates(dir: &std::path::Path, version: &str) -> Vec<std::path::PathBuf> {
+    let stem = version_file_stem(version);
+    let prefix = format!("{stem}-");
+    let mut sidecars: Vec<std::path::PathBuf> = match std::fs::read_dir(dir) {
+        Ok(entries) => entries
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| {
+                let name = p.file_name().and_then(|n| n.to_str()).unwrap_or("");
+                name.starts_with(&prefix)
+                    && name.ends_with(".part.json")
+                    && part_from_sidecar(p).is_file()
+            })
+            .collect(),
+        Err(_) => Vec::new(),
+    };
+    sidecars.sort();
+    sidecars
+}
+
+/// 只用本地缓存安装：先按请求版本筛选，再离线校验与安装，不发起网络请求。
+fn install_from_candidates(app: &AppHandle, version: &str) -> Result<(), AppError> {
+    let dir = {
+        let st = app.state::<AppState>();
+        std::path::PathBuf::from(st.settings.lock_or_recover().data_directory.clone())
+            .join("updates")
+    };
+    let sidecars = collect_install_candidates(&dir, version);
+    if sidecars.is_empty() {
         return Err(AppError::new(
             "update-install",
-            "可用更新版本已变化，请重新下载",
+            "更新包尚未下载完成，请重新下载",
         ));
     }
-    update
-        .install(&bytes)
-        .map_err(|e| AppError::new("update-install", format!("安装更新失败: {e}")))
+    let updater = app
+        .updater_builder()
+        .build()
+        .map_err(|e| AppError::new("update-init", format!("初始化更新器失败: {e}")))?;
+    let mut saw_current = false;
+    let mut last_err: Option<AppError> = None;
+    for sidecar in sidecars {
+        let raw_text = std::fs::read_to_string(&sidecar)
+            .map_err(|e| AppError::new("update-install", format!("读取更新缓存元数据失败: {e}")))?;
+        let raw_json: serde_json::Value = serde_json::from_str(&raw_text)
+            .map_err(|e| AppError::new("update-install", format!("解析更新缓存元数据失败: {e}")))?;
+        let restored = updater
+            .restore_update(raw_json)
+            .map_err(|e| AppError::new("update-install", format!("恢复更新元数据失败: {e}")))?;
+        let Some(update) = restored else {
+            // restore_update 返回 None 表示当前应用版本已不低于该发布。
+            saw_current = true;
+            continue;
+        };
+        if update.version != version {
+            return Err(AppError::new(
+                "update-install",
+                "可用更新版本已变化，请重新下载",
+            ));
+        }
+        let part = part_from_sidecar(&sidecar);
+        let bytes = std::fs::read(&part)
+            .map_err(|e| AppError::new("update-install", format!("读取已下载更新包失败: {e}")))?;
+        if let Err(e) = update.verify(&bytes) {
+            last_err = Some(AppError::new(
+                "update-install",
+                format!("更新包签名校验失败: {e}"),
+            ));
+            continue;
+        }
+        update
+            .install(&bytes)
+            .map_err(|e| AppError::new("update-install", format!("安装更新失败: {e}")))?;
+        return Ok(());
+    }
+    if let Some(err) = last_err {
+        return Err(err);
+    }
+    if saw_current {
+        return Err(AppError::new("update-latest", "当前版本已是最新，无需安装"));
+    }
+    Err(AppError::new(
+        "update-install",
+        "找不到可安装的更新包，请重新下载",
+    ))
+}
+
+/// 从已校验的 `.part` 缓存离线安装；Windows 上会启动安装程序并退出当前进程。
+#[tauri::command]
+pub async fn install_downloaded_update(app: AppHandle, version: String) -> Result<(), AppError> {
+    if UPDATE_DOWNLOADING
+        .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+        .is_err()
+    {
+        return Err(AppError::new("update-busy", "更新正在处理中，请稍候"));
+    }
+    let result = install_from_candidates(&app, &version);
+    UPDATE_DOWNLOADING.store(false, Ordering::Release);
+    result
 }
 
 /// 自动检查调度（在 setup 中启动，不依赖主窗口与 WebView）。
@@ -670,5 +773,71 @@ mod tests {
         let a = url::Url::parse("https://github.com/a.exe").unwrap();
         let b = url::Url::parse("https://gh-proxy.com/https://github.com/a.exe").unwrap();
         assert_ne!(url_hash(&a), url_hash(&b));
+    }
+
+    #[test]
+    fn 更新阶段序列化为前端约定的字符串() {
+        assert_eq!(
+            serde_json::to_string(&UpdateStage::Downloading).unwrap(),
+            "\"downloading\""
+        );
+        assert_eq!(
+            serde_json::to_string(&UpdateStage::Ready).unwrap(),
+            "\"ready\""
+        );
+        assert_eq!(
+            serde_json::to_string(&UpdateStage::Error).unwrap(),
+            "\"error\""
+        );
+    }
+
+    #[test]
+    fn 下载进度构造时计算百分比() {
+        let known = DownloadProgress::new(UpdateStage::Downloading, "0.10.0", 50, Some(200), None);
+        assert_eq!(known.percent, 25.0);
+        let unknown = DownloadProgress::new(UpdateStage::Downloading, "0.10.0", 50, None, None);
+        assert_eq!(unknown.percent, 0.0);
+    }
+
+    #[test]
+    fn 侧车路径与解析互为逆操作() {
+        let part = std::path::PathBuf::from("updates/0.10.0-abc.part");
+        let sidecar = sidecar_path(&part);
+        assert_eq!(
+            sidecar,
+            std::path::PathBuf::from("updates/0.10.0-abc.part.json")
+        );
+        assert_eq!(part_from_sidecar(&sidecar), part);
+    }
+
+    #[test]
+    fn 候选扫描只返回版本匹配且成对存在的侧车并排序() {
+        let dir =
+            std::env::temp_dir().join(format!("aut-update-candidates-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        for name in [
+            "0.10.0-zzz.part",
+            "0.10.0-zzz.part.json",
+            "0.10.0-aaa.part",
+            "0.10.0-aaa.part.json",
+            "0.10.0-missing.part.json",
+            "0.10.0-nosidecar.part",
+            "0.11.0-bbb.part",
+            "0.11.0-bbb.part.json",
+        ] {
+            std::fs::write(dir.join(name), b"x").unwrap();
+        }
+        let found: Vec<String> = collect_install_candidates(&dir, "0.10.0")
+            .iter()
+            .map(|p| p.file_name().unwrap().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(found, vec!["0.10.0-aaa.part.json", "0.10.0-zzz.part.json"]);
+        let other: Vec<String> = collect_install_candidates(&dir, "0.11.0")
+            .iter()
+            .map(|p| p.file_name().unwrap().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(other, vec!["0.11.0-bbb.part.json"]);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
