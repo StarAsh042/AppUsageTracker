@@ -22,6 +22,7 @@ const GH_PROXY_PREFIX: &str = "https://gh-proxy.com/";
 const SCHEDULER_TICK_SECS: u64 = 60;
 const MAX_DOWNLOAD_ATTEMPTS: u8 = 4;
 const PROGRESS_STEP_BYTES: u64 = 256 * 1024;
+const RETRY_BACKOFF_SECS: [u64; 3] = [60, 120, 300];
 static UPDATE_DOWNLOADING: AtomicBool = AtomicBool::new(false);
 
 /// 已验证可用的更新端点。
@@ -631,12 +632,64 @@ pub async fn install_downloaded_update(app: AppHandle, version: String) -> Resul
     result
 }
 
+/// 自动检查的纯调度状态：模式切换重置，失败按 60/120/300 秒退避，成功才推进状态。
+#[derive(Debug, Default)]
+struct AutoCheckSchedule {
+    mode: String,
+    login_checked: bool,
+    failures: u32,
+    next_retry_at: Option<Instant>,
+}
+
+impl AutoCheckSchedule {
+    fn decide(
+        &mut self,
+        mode: &str,
+        current_hour: u32,
+        configured_hour: u32,
+        today: &str,
+        last_date: &str,
+        now: Instant,
+    ) -> bool {
+        if self.mode != mode {
+            self.mode = mode.to_string();
+            self.login_checked = false;
+            self.failures = 0;
+            self.next_retry_at = None;
+        }
+        if self.next_retry_at.is_some_and(|retry_at| now < retry_at) {
+            return false;
+        }
+        match mode {
+            "login" => !self.login_checked,
+            "daily" => current_hour >= configured_hour && last_date != today,
+            _ => false,
+        }
+    }
+
+    fn on_success(&mut self) {
+        self.failures = 0;
+        self.next_retry_at = None;
+        if self.mode == "login" {
+            self.login_checked = true;
+        }
+    }
+
+    fn on_failure(&mut self, now: Instant) {
+        self.failures = self.failures.saturating_add(1);
+        let index = (self.failures as usize)
+            .saturating_sub(1)
+            .min(RETRY_BACKOFF_SECS.len() - 1);
+        let delay = Duration::from_secs(RETRY_BACKOFF_SECS[index]);
+        self.next_retry_at = Some(now + delay);
+    }
+}
+
 /// 自动检查调度（在 setup 中启动，不依赖主窗口与 WebView）。
 pub fn start_update_scheduler(app: AppHandle) {
     tauri::async_runtime::spawn(async move {
         tokio::time::sleep(std::time::Duration::from_secs(5)).await;
-        let mut last_mode = String::new();
-        let mut login_checked = false;
+        let mut schedule = AutoCheckSchedule::default();
         loop {
             let (mode, hour, today, last_date) = {
                 let st = app.state::<AppState>();
@@ -648,42 +701,37 @@ pub fn start_update_scheduler(app: AppHandle) {
                     s.update_last_check_date.clone(),
                 )
             };
-            if mode != last_mode {
-                login_checked = false;
-                last_mode = mode.clone();
-            }
-            match mode.as_str() {
-                "login" => {
-                    if !login_checked {
-                        login_checked = true;
-                        run_auto_check(&app, &today).await;
-                    }
+            if schedule.decide(
+                &mode,
+                Local::now().hour(),
+                hour,
+                &today,
+                &last_date,
+                Instant::now(),
+            ) {
+                if run_auto_check(&app).await {
+                    schedule.on_success();
+                    remember_update_attempt(&app, Some(&today), None);
+                } else {
+                    schedule.on_failure(Instant::now());
                 }
-                "daily" => {
-                    let hour_now = Local::now().hour();
-                    if hour_now >= hour && last_date != today {
-                        run_auto_check(&app, &today).await;
-                    }
-                }
-                _ => {}
             }
             tokio::time::sleep(std::time::Duration::from_secs(SCHEDULER_TICK_SECS)).await;
         }
     });
 }
 
-async fn run_auto_check(app: &AppHandle, today: &str) {
-    remember_update_attempt(app, Some(today), None);
-    let result = check_with_methods(app).await;
-    let (update, _method) = match result {
+/// 返回检查是否明确成功（发现更新或已是最新）；失败不写检查日期，由调度器退避重试。
+async fn run_auto_check(app: &AppHandle) -> bool {
+    let (update, _method) = match check_with_methods(app).await {
         Ok(v) => v,
         Err(AppError {
             code: "update-latest",
             ..
-        }) => return,
+        }) => return true,
         Err(e) => {
             log::warn!("自动检查更新失败（静默）: {e}");
-            return;
+            return false;
         }
     };
     let current = app.package_info().version.to_string();
@@ -696,6 +744,7 @@ async fn run_auto_check(app: &AppHandle, today: &str) {
         log::info!("发现可用更新 v{}", update.version);
         crate::update_toast::show_update_available(app, &update.version);
     }
+    true
 }
 
 #[cfg(test)]
@@ -839,5 +888,143 @@ mod tests {
             .collect();
         assert_eq!(other, vec!["0.11.0-bbb.part.json"]);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn 自动检查每日仅在到点且今日未查时触发() {
+        let base = Instant::now();
+        let mut schedule = AutoCheckSchedule::default();
+        assert!(!schedule.decide("daily", 7, 8, "2026-12-29", "", base));
+        assert!(schedule.decide("daily", 8, 8, "2026-12-29", "", base));
+        assert!(!schedule.decide("daily", 9, 8, "2026-12-29", "2026-12-29", base));
+    }
+
+    #[test]
+    fn 自动检查失败按六十秒一百二十秒三百秒退避封顶() {
+        let base = Instant::now();
+        let mut schedule = AutoCheckSchedule::default();
+        assert!(schedule.decide("daily", 9, 8, "2026-12-29", "", base));
+        schedule.on_failure(base);
+        assert!(!schedule.decide(
+            "daily",
+            9,
+            8,
+            "2026-12-29",
+            "",
+            base + Duration::from_secs(59)
+        ));
+        assert!(schedule.decide(
+            "daily",
+            9,
+            8,
+            "2026-12-29",
+            "",
+            base + Duration::from_secs(60)
+        ));
+        schedule.on_failure(base + Duration::from_secs(60));
+        assert!(!schedule.decide(
+            "daily",
+            9,
+            8,
+            "2026-12-29",
+            "",
+            base + Duration::from_secs(179)
+        ));
+        assert!(schedule.decide(
+            "daily",
+            9,
+            8,
+            "2026-12-29",
+            "",
+            base + Duration::from_secs(180)
+        ));
+        schedule.on_failure(base + Duration::from_secs(180));
+        assert!(!schedule.decide(
+            "daily",
+            9,
+            8,
+            "2026-12-29",
+            "",
+            base + Duration::from_secs(479)
+        ));
+        assert!(schedule.decide(
+            "daily",
+            9,
+            8,
+            "2026-12-29",
+            "",
+            base + Duration::from_secs(480)
+        ));
+        schedule.on_failure(base + Duration::from_secs(480));
+        assert!(!schedule.decide(
+            "daily",
+            9,
+            8,
+            "2026-12-29",
+            "",
+            base + Duration::from_secs(779)
+        ));
+        assert!(schedule.decide(
+            "daily",
+            9,
+            8,
+            "2026-12-29",
+            "",
+            base + Duration::from_secs(780)
+        ));
+    }
+
+    #[test]
+    fn 自动检查失败不写日期且成功后今日不再重复() {
+        let base = Instant::now();
+        let mut schedule = AutoCheckSchedule::default();
+        assert!(schedule.decide("daily", 9, 8, "2026-12-29", "", base));
+        schedule.on_failure(base);
+        assert!(schedule.decide(
+            "daily",
+            9,
+            8,
+            "2026-12-29",
+            "",
+            base + Duration::from_secs(60)
+        ));
+        schedule.on_success();
+        assert!(!schedule.decide(
+            "daily",
+            9,
+            8,
+            "2026-12-29",
+            "2026-12-29",
+            base + Duration::from_secs(60)
+        ));
+        assert_eq!(schedule.failures, 0);
+        assert!(schedule.next_retry_at.is_none());
+    }
+
+    #[test]
+    fn 自动检查登录模式成功一次后不再重复且模式切换重置() {
+        let base = Instant::now();
+        let mut schedule = AutoCheckSchedule::default();
+        assert!(schedule.decide("login", 0, 8, "2026-12-29", "", base));
+        schedule.on_success();
+        assert!(!schedule.decide("login", 0, 8, "2026-12-29", "", base));
+        assert!(schedule.decide("daily", 9, 8, "2026-12-29", "", base));
+        schedule.on_failure(base);
+        assert!(!schedule.decide(
+            "daily",
+            9,
+            8,
+            "2026-12-29",
+            "",
+            base + Duration::from_secs(1)
+        ));
+        assert!(schedule.decide(
+            "login",
+            0,
+            8,
+            "2026-12-29",
+            "2026-12-29",
+            base + Duration::from_secs(1)
+        ));
     }
 }
