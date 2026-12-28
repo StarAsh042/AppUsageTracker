@@ -735,10 +735,12 @@ mod tests {
         store.save_daily_replace(&daily).unwrap();
         let rows = store.query_daily("2026-11-04", "2026-11-04").unwrap();
         assert_eq!(rows.len(), 1);
-        assert!(store
-            .query_daily("2026-11-05", "2026-11-05")
-            .unwrap()
-            .is_empty());
+        assert!(
+            store
+                .query_daily("2026-11-05", "2026-11-05")
+                .unwrap()
+                .is_empty()
+        );
     }
 
     #[test]
@@ -886,10 +888,12 @@ mod tests {
         );
 
         store.purge_before("2026-11-04").unwrap();
-        assert!(store
-            .query_state_intervals("2026-11-03", "2026-11-03")
-            .unwrap()
-            .is_empty());
+        assert!(
+            store
+                .query_state_intervals("2026-11-03", "2026-11-03")
+                .unwrap()
+                .is_empty()
+        );
         assert_eq!(
             store
                 .query_state_intervals("2026-11-04", "2026-11-04")
@@ -1286,9 +1290,11 @@ mod tests {
         std::fs::create_dir(&dest).unwrap();
 
         assert!(quarantine_db(&text, "TEST").is_err());
-        assert!(std::fs::read_to_string(&path)
-            .unwrap()
-            .contains("not a sqlite"));
+        assert!(
+            std::fs::read_to_string(&path)
+                .unwrap()
+                .contains("not a sqlite")
+        );
         std::fs::remove_file(&path).ok();
         std::fs::remove_dir(&dest).ok();
     }

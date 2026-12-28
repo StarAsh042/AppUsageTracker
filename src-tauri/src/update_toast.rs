@@ -1,10 +1,10 @@
 // 系统右下角原生 Toast：发现更新（升级 / 忽略）、下载进度条与下载完成（自动安装）。
 // 不依赖主窗口或 WebView，开机自启（--autostart）时同样可见。
 
-#[cfg(windows)]
-use std::sync::atomic::{AtomicU64, Ordering};
 #[cfg(not(windows))]
 use std::sync::Mutex;
+#[cfg(windows)]
+use std::sync::atomic::{AtomicU64, Ordering};
 #[cfg(windows)]
 use std::time::{SystemTime, UNIX_EPOCH};
 

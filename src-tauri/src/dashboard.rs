@@ -7,11 +7,11 @@ use serde::Serialize;
 use tauri::{AppHandle, Manager};
 use tracker_core::models::DailyUsage;
 
+use crate::AppState;
 use crate::app_meta;
 use crate::error::AppError;
 use crate::settings::display_alias;
 use crate::sync::MutexExt;
-use crate::AppState;
 
 #[derive(Serialize, Clone)]
 pub(crate) struct DashboardApp {

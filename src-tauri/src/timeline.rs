@@ -4,10 +4,10 @@
 use serde::Serialize;
 use tauri::{AppHandle, Manager};
 
+use crate::AppState;
 use crate::error::AppError;
 use crate::settings::display_alias;
 use crate::sync::MutexExt;
-use crate::AppState;
 
 #[derive(Serialize, Clone)]
 pub(crate) struct TimelineSegment {

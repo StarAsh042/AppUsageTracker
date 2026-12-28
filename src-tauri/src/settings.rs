@@ -19,7 +19,7 @@ use tracker_core::store::SqliteStore;
 use crate::error::AppError;
 use crate::monitor::foreground_identity;
 use crate::sync::MutexExt;
-use crate::{api_server, apply_hotkeys, autostart, logging, windows, AppState};
+use crate::{AppState, api_server, apply_hotkeys, autostart, logging, windows};
 
 /// 应用别名：仅影响展示，不改历史数据与分类匹配。
 pub(crate) fn display_alias(settings: &TrackerSettings, app_key: &str, original: &str) -> String {
@@ -42,8 +42,7 @@ pub(crate) fn resolve_locale(language: &str) -> &'static str {
 pub(crate) fn apply_locale(app: &AppHandle) {
     let lang = {
         let st = app.state::<AppState>();
-        let v = st.settings.lock_or_recover().language.clone();
-        v
+        st.settings.lock_or_recover().language.clone()
     };
     rust_i18n::set_locale(resolve_locale(&lang));
 }
@@ -243,11 +242,15 @@ pub(crate) fn set_widget_visible(app: &AppHandle, visible: bool) {
                 }
                 windows::setup_widget_clamp(&handle);
             });
-        } else if let Some(w) = app.get_webview_window("widget") {
-            let _ = w.show();
+        } else {
+            if let Some(w) = app.get_webview_window("widget") {
+                let _ = w.show();
+            }
         }
-    } else if let Some(w) = app.get_webview_window("widget") {
-        let _ = w.hide();
+    } else {
+        if let Some(w) = app.get_webview_window("widget") {
+            let _ = w.hide();
+        }
     }
     {
         let state = app.state::<AppState>();

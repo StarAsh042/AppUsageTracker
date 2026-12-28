@@ -8,10 +8,10 @@ use tracker_core::models::{
     DailyUsage, ForegroundInterval, StateInterval, TitleInterval, WebInterval,
 };
 
+use crate::AppState;
 use crate::commands::open_path;
 use crate::error::AppError;
 use crate::sync::MutexExt;
-use crate::AppState;
 
 /// 当前备份格式版本；v2 起包含窗口标题与网页区间，旧备份仍可恢复（缺省为空）。
 const BACKUP_VERSION: u32 = 2;
@@ -272,11 +272,7 @@ fn is_backup_file_name(name: &str) -> bool {
     stamp.len() == 15
         && stamp.chars().enumerate().all(
             |(i, c)| {
-                if i == 8 {
-                    c == '_'
-                } else {
-                    c.is_ascii_digit()
-                }
+                if i == 8 { c == '_' } else { c.is_ascii_digit() }
             },
         )
 }

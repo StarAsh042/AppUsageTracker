@@ -8,10 +8,10 @@ use tauri::{AppHandle, Manager, State};
 use tracker_core::category::CategoryResolver;
 use tracker_core::fmt::fmt_hms;
 
+use crate::AppState;
 use crate::dashboard::build_dashboard;
 use crate::error::AppError;
 use crate::sync::MutexExt;
-use crate::AppState;
 
 #[derive(Serialize, Clone)]
 pub(crate) struct DbMaintenance {

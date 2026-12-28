@@ -11,9 +11,9 @@ use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter, Manager};
 use tauri_plugin_updater::{Update, UpdaterExt};
 
+use crate::AppState;
 use crate::error::AppError;
 use crate::sync::MutexExt;
-use crate::AppState;
 
 const OFFICIAL_LATEST: &str =
     "https://github.com/StarAsh042/AppUsageTracker/releases/latest/download/latest.json";

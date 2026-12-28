@@ -5,8 +5,8 @@ use crate::error::AppError;
 
 #[cfg(windows)]
 mod imp {
-    use winreg::enums::{HKEY_CURRENT_USER, KEY_QUERY_VALUE, KEY_SET_VALUE};
     use winreg::RegKey;
+    use winreg::enums::{HKEY_CURRENT_USER, KEY_QUERY_VALUE, KEY_SET_VALUE};
 
     use crate::error::AppError;
 
@@ -35,9 +35,9 @@ mod imp {
 }
 
 #[cfg(windows)]
-pub use imp::set;
-#[cfg(windows)]
 pub use imp::AUTOSTART_FLAG;
+#[cfg(windows)]
+pub use imp::set;
 
 #[cfg(not(windows))]
 pub const AUTOSTART_FLAG: &str = "--autostart";
