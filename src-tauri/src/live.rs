@@ -9,8 +9,8 @@ use serde::Serialize;
 use tauri::{AppHandle, Manager};
 use tracker_core::models::{AppIdentity, TrackingState};
 
-use crate::sync::MutexExt;
 use crate::AppState;
+use crate::sync::MutexExt;
 
 #[derive(Serialize, Clone)]
 pub(crate) struct LiveTopApp {

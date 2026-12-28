@@ -4,18 +4,17 @@
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager};
 
+use crate::AppState;
 use crate::error::AppError;
 use crate::settings::save_settings_file;
 use crate::sync::MutexExt;
-use crate::AppState;
 
 /// 「加载已解压的扩展程序」用的目录（数据目录内）。
 /// 绝不去探测 exe 的相对路径：安装版会命中用户家目录下无关的 extension/ 目录。
 fn extension_dir(app: &AppHandle) -> Result<std::path::PathBuf, AppError> {
     let data_dir = {
         let state = app.state::<AppState>();
-        let x = state.settings.lock_or_recover().data_directory.clone();
-        x
+        state.settings.lock_or_recover().data_directory.clone()
     };
     Ok(std::path::Path::new(&data_dir)
         .join("browser-ext")
@@ -298,8 +297,8 @@ fn cleanup_legacy_dirs(base: &std::path::Path) {
 /// keep_id 为 None（打包失败、无正确 ID 可用）时删除全部指向本应用旧 CRX 的键。
 #[cfg(windows)]
 fn cleanup_stale_extensions(base: &std::path::Path, keep_id: Option<&str>, roots: &[&str]) {
-    use winreg::enums::{HKEY_CURRENT_USER, KEY_ALL_ACCESS};
     use winreg::RegKey;
+    use winreg::enums::{HKEY_CURRENT_USER, KEY_ALL_ACCESS};
     let hkcu = RegKey::predef(HKEY_CURRENT_USER);
     let marker = base.to_string_lossy().to_lowercase();
     for &root in roots {
@@ -347,8 +346,8 @@ fn register_external_extension(
     crx: &std::path::Path,
     version: &str,
 ) -> Result<(), String> {
-    use winreg::enums::HKEY_CURRENT_USER;
     use winreg::RegKey;
+    use winreg::enums::HKEY_CURRENT_USER;
     let hkcu = RegKey::predef(HKEY_CURRENT_USER);
     let crx_path = crx.to_string_lossy().to_string();
     let ver = version.to_string();
@@ -371,11 +370,7 @@ fn register_external_extension(
             Err(e) => last_err = format!("打开注册表失败: {e}"),
         }
     }
-    if any {
-        Ok(())
-    } else {
-        Err(last_err)
-    }
+    if any { Ok(()) } else { Err(last_err) }
 }
 
 #[cfg(not(windows))]

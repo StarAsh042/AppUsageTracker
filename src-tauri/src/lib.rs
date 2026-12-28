@@ -1,3 +1,6 @@
+// Rust 2024 迁移阶段保持原有嵌套 if 写法，不引入 let chains。
+#![allow(clippy::collapsible_if)]
+
 mod api_server;
 mod app_meta;
 mod apps;
@@ -25,8 +28,8 @@ rust_i18n::i18n!("locales", fallback = "zh-CN");
 use std::collections::HashSet;
 use std::io::{Read, Write};
 use std::net::{TcpStream, ToSocketAddrs};
-use std::sync::atomic::{AtomicBool, AtomicU64};
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, AtomicU64};
 use std::time::Duration;
 
 use chrono::Local;
@@ -65,7 +68,7 @@ fn probe_api(enabled: bool, port: u16) -> ApiProbe {
                 return ApiProbe {
                     http_status: None,
                     ok: false,
-                }
+                };
             }
         },
         Err(e) => {
@@ -403,8 +406,7 @@ pub fn run() {
 
             let show_widget = {
                 let st = handle.state::<AppState>();
-                let v = st.settings.lock_or_recover().show_floating_widget;
-                v
+                st.settings.lock_or_recover().show_floating_widget
             };
             if show_widget {
                 windows::create_widget_window(&handle)?;

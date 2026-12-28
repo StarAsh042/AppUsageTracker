@@ -230,11 +230,7 @@ impl UsageAggregator {
             return 0.0;
         }
         let d = (now - self.segment_start).num_milliseconds() as f64 / 1000.0;
-        if d > 0.0 {
-            d
-        } else {
-            0.0
-        }
+        if d > 0.0 { d } else { 0.0 }
     }
 
     pub fn current_app(&self) -> Option<&AppIdentity> {

@@ -5,9 +5,9 @@
 use tauri::{AppHandle, Emitter, State};
 use tracker_core::fmt::{csv_escape, fmt_hms};
 
+use crate::AppState;
 use crate::error::AppError;
 use crate::sync::MutexExt;
-use crate::AppState;
 
 #[tauri::command]
 pub(crate) fn clear_all_data(app: AppHandle, state: State<AppState>) -> Result<(), AppError> {

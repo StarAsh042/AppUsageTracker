@@ -3,10 +3,10 @@
 
 #[cfg(windows)]
 mod imp {
-    use windows::core::{w, PCWSTR};
     use windows::Win32::Storage::FileSystem::{
         GetFileVersionInfoSizeW, GetFileVersionInfoW, VerQueryValueW,
     };
+    use windows::core::{PCWSTR, w};
 
     /// 读取 FileDescription；不存在或出错时返回 None。
     pub fn file_description(exe_path: &str) -> Option<String> {
