@@ -10,7 +10,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use tauri::AppHandle;
 
-use crate::update::{DownloadProgress, UpdateStage};
+use crate::update::DownloadProgress;
 
 #[cfg(windows)]
 const PROGRESS_TOAST_INTERVAL_MS: u64 = 1000;
@@ -92,6 +92,7 @@ fn handle_update_action(app: &AppHandle, action: &str) {
 #[cfg(windows)]
 mod platform {
     use super::*;
+    use crate::update::UpdateStage;
     use tauri_winrt_notification::{Duration, Progress, Toast};
 
     fn app_id(app: &AppHandle) -> String {
@@ -312,6 +313,7 @@ fn remember_version(version: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::update::UpdateStage;
 
     #[test]
     fn 按钮动作只接受白名单且保留版本号() {

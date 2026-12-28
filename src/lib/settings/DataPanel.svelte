@@ -188,10 +188,7 @@
         }
         updatePercent = 100;
         void api.installDownloadedUpdate(version).catch((e) => {
-          updateStatus =
-            errCode(e) === 'update-latest'
-              ? t('当前已是最新版本')
-              : `${t('更新失败')}: ${errText(e)}`;
+          updateStatus = errCode(e) === 'update-latest' ? t('当前已是最新版本') : `${t('更新失败')}: ${errText(e)}`;
           updateInstalling = false;
           cleanupProgressListener();
         });
