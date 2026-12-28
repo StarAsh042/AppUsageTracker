@@ -14,3 +14,4 @@ windows = "0.101"
 [profile.release]
 lto = true
 strip = true
+opt-level = "z"
