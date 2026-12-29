@@ -557,7 +557,7 @@ fn install_extension_blocking(app: &AppHandle) -> Result<Vec<ExtInstallResult>, 
             need
         };
         if need {
-            save_settings_file(app);
+            let _ = save_settings_file(app);
             let snapshot = app.state::<AppState>().settings.lock_or_recover().clone();
             let _ = app.emit("app://settings", &snapshot);
         }

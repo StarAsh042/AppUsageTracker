@@ -165,14 +165,14 @@ pub(crate) fn remember_update_attempt(
             s.update_last_working_method = m.as_str().to_string();
         }
     }
-    crate::settings::save_settings_file(app);
+    let _ = crate::settings::save_settings_file(app);
 }
 
 /// 忽略某个版本：写入 ignored_update_version，同版本不再弹窗。
 pub(crate) fn ignore_version(app: &AppHandle, version: &str) {
     let st = app.state::<AppState>();
     st.settings.lock_or_recover().ignored_update_version = version.to_string();
-    crate::settings::save_settings_file(app);
+    let _ = crate::settings::save_settings_file(app);
 }
 
 #[tauri::command]

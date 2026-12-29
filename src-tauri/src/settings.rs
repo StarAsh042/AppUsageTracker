@@ -197,25 +197,33 @@ pub(crate) fn report_load_event(app: &AppHandle, event: LoadEvent) {
     }
 }
 
-pub(crate) fn save_settings_file(app: &AppHandle) {
+fn persist_settings(dir: &std::path::Path, settings: &TrackerSettings) -> Result<(), AppError> {
+    let json = serde_json::to_string_pretty(settings)?;
+    write_settings_file(dir, &json)?;
+    Ok(())
+}
+
+fn note_save_failure(app: &AppHandle, err: &AppError) {
+    log::error!("保存设置失败: {err}");
+    // 只在第一次失败时提醒：拖滑块会连续写盘，每次弹通知就是噪音。
+    if !SETTINGS_SAVE_FAILED.swap(true, Ordering::Relaxed) {
+        notify(
+            app,
+            &t!("设置保存失败"),
+            &t!("改动未能写入磁盘，请检查数据目录权限与磁盘空间。"),
+        );
+    }
+}
+
+pub(crate) fn save_settings_file(app: &AppHandle) -> Result<(), AppError> {
     let state = app.state::<AppState>();
     let s = state.settings.lock_or_recover().clone();
     let dir = std::path::PathBuf::from(&s.data_directory);
-    let Ok(json) = serde_json::to_string_pretty(&s) else {
-        log::error!("序列化设置失败");
-        return;
-    };
-    if let Err(e) = write_settings_file(&dir, &json) {
-        log::error!("保存设置失败: {e}");
-        // 只在第一次失败时提醒：拖滑块会连续写盘，每次弹通知就是噪音。
-        if !SETTINGS_SAVE_FAILED.swap(true, Ordering::Relaxed) {
-            notify(
-                app,
-                &t!("设置保存失败"),
-                &t!("改动未能写入磁盘，请检查数据目录权限与磁盘空间。"),
-            );
-        }
+    let result = persist_settings(&dir, &s);
+    if let Err(e) = &result {
+        note_save_failure(app, e);
     }
+    result
 }
 
 /// 悬浮窗建窗串行化：连续快速点击会各起一个线程，用这把锁保证只有一个真正建窗。
@@ -256,7 +264,7 @@ pub(crate) fn set_widget_visible(app: &AppHandle, visible: bool) {
         let state = app.state::<AppState>();
         state.settings.lock_or_recover().show_floating_widget = visible;
     }
-    save_settings_file(app);
+    let _ = save_settings_file(app);
     let _ = app.emit("widget://visibility", visible);
 }
 
@@ -366,7 +374,7 @@ pub(crate) fn save_settings(
     let mut settings = settings;
     settings.window = current_window;
     *state.settings.lock_or_recover() = settings.clone();
-    save_settings_file(&app);
+    save_settings_file(&app)?;
     // 先重建 resolver 缓存，再通知前端，避免前端刷新时仍读到旧分类
     rebuild_resolver(&app);
     let _ = app.emit("app://settings", &settings);
@@ -414,7 +422,7 @@ pub(crate) fn set_app_display_name(
             s.app_display_names.insert(app_key, trimmed);
         }
     }
-    save_settings_file(&app);
+    let _ = save_settings_file(&app);
     let settings = state.settings.lock_or_recover().clone();
     let _ = app.emit("app://settings", &settings);
 }
@@ -432,7 +440,7 @@ pub(crate) fn exclude_app(
             s.excluded_app_keys.push(app_key.clone());
         }
     }
-    save_settings_file(&app);
+    let _ = save_settings_file(&app);
     {
         let (idle, excluded_list) = {
             let s = state.settings.lock_or_recover();
@@ -482,7 +490,7 @@ pub(crate) fn set_app_category(
             s.app_category_overrides.insert(app_key, category);
         }
     }
-    save_settings_file(&app);
+    let _ = save_settings_file(&app);
     rebuild_resolver(&app);
     let settings = state.settings.lock_or_recover().clone();
     let _ = app.emit("app://settings", &settings);
@@ -506,7 +514,7 @@ pub(crate) fn save_category_rules(
         let mut s = state.settings.lock_or_recover();
         s.category_rules = rules;
     }
-    save_settings_file(&app);
+    let _ = save_settings_file(&app);
     rebuild_resolver(&app);
     let settings = state.settings.lock_or_recover().clone();
     let _ = app.emit("app://settings", &settings);
@@ -661,6 +669,20 @@ mod tests {
         // 已经是当前版本的不能被再动，否则每次启动都改写用户文件。
         migrate_settings(&mut s);
         assert_eq!(s.schema_version, 1, "重复迁移应保持不变");
+    }
+
+    #[test]
+    fn 写盘失败时保存返回_io_错误() {
+        let dir = temp_dir("write-fail");
+        std::fs::create_dir_all(&dir).expect("建目录");
+        // 用同名文件占住目录路径，create_dir_all 失败，模拟数据目录不可写。
+        let blocked = dir.join("blocked");
+        std::fs::write(&blocked, "not a directory").expect("占位文件");
+        let err = persist_settings(&blocked, &TrackerSettings::default())
+            .expect_err("目录不可写时应返回错误");
+        assert_eq!(err.code, "io", "写盘失败应归为 io 错误，实际: {err:?}");
+        assert!(!err.message.is_empty(), "错误应带底层描述");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
