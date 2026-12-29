@@ -233,7 +233,7 @@
   {:else}
     <div class="panel">
       <div class="week-head">
-        {#each WEEK_CN as w (w)}<span>{w}</span>{/each}
+        {#each WEEK_CN as w, i (i)}<span>{w}</span>{/each}
       </div>
       <div class="grid">
         {#each grid.cells as d, i (i)}

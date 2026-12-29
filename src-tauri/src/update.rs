@@ -4,6 +4,7 @@
 // 按「上次可用优先、失败才切换」选择；不再强制 no_proxy 或重写下载通道。
 
 use chrono::{Local, Timelike};
+use rust_i18n::t;
 use serde::Serialize;
 use std::io::Write;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -65,7 +66,7 @@ pub fn rewrite_asset_url(original: &url::Url, method: UpdateMethod) -> Result<ur
     if !matches!(original.scheme(), "https") {
         return Err(AppError::new(
             "update-url",
-            format!("不支持的下载链接: {raw}"),
+            t!("不支持的下载链接: %{raw}", raw = raw),
         ));
     }
     let stripped = raw
@@ -77,7 +78,8 @@ pub fn rewrite_asset_url(original: &url::Url, method: UpdateMethod) -> Result<ur
         (UpdateMethod::GhProxy, Some(s)) => format!("{GH_PROXY_PREFIX}{s}"),
         (UpdateMethod::GhProxy, None) => format!("{GH_PROXY_PREFIX}{raw}"),
     };
-    url::Url::parse(&target).map_err(|e| AppError::new("update-url", format!("URL 重写失败: {e}")))
+    url::Url::parse(&target)
+        .map_err(|e| AppError::new("update-url", t!("URL 重写失败: %{err}", err = e)))
 }
 
 /// candidate 是否严格高于 current 与 ignored（忽略同版本、降级不提示）。
@@ -119,11 +121,11 @@ async fn check_with_methods(app: &AppHandle) -> Result<(Update, UpdateMethod), A
         let builder = app
             .updater_builder()
             .endpoints(vec![manifest_url(method)])
-            .map_err(|e| AppError::new("update-endpoint", format!("端点配置失败: {e}")))?;
+            .map_err(|e| AppError::new("update-endpoint", t!("端点配置失败: %{err}", err = e)))?;
         // 系统代理可用；直连环境由 reqwest 自然失败后切换端点。
         let check = builder
             .build()
-            .map_err(|e| AppError::new("update-init", format!("初始化更新器失败: {e}")))?
+            .map_err(|e| AppError::new("update-init", t!("初始化更新器失败: %{err}", err = e)))?
             .check()
             .await;
         match check {
@@ -133,7 +135,7 @@ async fn check_with_methods(app: &AppHandle) -> Result<(Update, UpdateMethod), A
             }
             Ok(None) => {
                 remember_update_attempt(app, None, Some(method));
-                return Err(AppError::new("update-latest", "当前已是最新版本"));
+                return Err(AppError::new("update-latest", t!("当前已是最新版本")));
             }
             Err(e) => {
                 log::warn!("更新端点 {} 检查失败: {e}", method.as_str());
@@ -143,7 +145,7 @@ async fn check_with_methods(app: &AppHandle) -> Result<(Update, UpdateMethod), A
     }
     Err(AppError::new(
         "update-check",
-        format!("检查更新失败: {last_err}"),
+        t!("检查更新失败: %{err}", err = last_err.as_str()),
     ))
 }
 
@@ -293,18 +295,18 @@ fn write_update_sidecar(
     let sidecar = sidecar_path(part);
     if let Some(parent) = sidecar.parent() {
         std::fs::create_dir_all(parent)
-            .map_err(|e| AppError::new("update-cache", format!("创建下载目录失败: {e}")))?;
+            .map_err(|e| AppError::new("update-cache", t!("创建下载目录失败: %{err}", err = e)))?;
     }
     let data = serde_json::to_vec(raw_json)
-        .map_err(|e| AppError::new("update-cache", format!("序列化更新元数据失败: {e}")))?;
+        .map_err(|e| AppError::new("update-cache", t!("序列化更新元数据失败: %{err}", err = e)))?;
     let tmp = sidecar.with_extension("json.tmp");
     std::fs::write(&tmp, data)
-        .map_err(|e| AppError::new("update-cache", format!("写入更新元数据失败: {e}")))?;
+        .map_err(|e| AppError::new("update-cache", t!("写入更新元数据失败: %{err}", err = e)))?;
     if sidecar.exists() {
         let _ = std::fs::remove_file(&sidecar);
     }
     std::fs::rename(&tmp, &sidecar)
-        .map_err(|e| AppError::new("update-cache", format!("保存更新元数据失败: {e}")))?;
+        .map_err(|e| AppError::new("update-cache", t!("保存更新元数据失败: %{err}", err = e)))?;
     Ok(())
 }
 
@@ -563,23 +565,31 @@ fn install_from_candidates(app: &AppHandle, version: &str) -> Result<(), AppErro
     if sidecars.is_empty() {
         return Err(AppError::new(
             "update-install",
-            "更新包尚未下载完成，请重新下载",
+            t!("更新包尚未下载完成，请重新下载"),
         ));
     }
     let updater = app
         .updater_builder()
         .build()
-        .map_err(|e| AppError::new("update-init", format!("初始化更新器失败: {e}")))?;
+        .map_err(|e| AppError::new("update-init", t!("初始化更新器失败: %{err}", err = e)))?;
     let mut saw_current = false;
     let mut last_err: Option<AppError> = None;
     for sidecar in sidecars {
-        let raw_text = std::fs::read_to_string(&sidecar)
-            .map_err(|e| AppError::new("update-install", format!("读取更新缓存元数据失败: {e}")))?;
-        let raw_json: serde_json::Value = serde_json::from_str(&raw_text)
-            .map_err(|e| AppError::new("update-install", format!("解析更新缓存元数据失败: {e}")))?;
-        let restored = updater
-            .restore_update(raw_json)
-            .map_err(|e| AppError::new("update-install", format!("恢复更新元数据失败: {e}")))?;
+        let raw_text = std::fs::read_to_string(&sidecar).map_err(|e| {
+            AppError::new(
+                "update-install",
+                t!("读取更新缓存元数据失败: %{err}", err = e),
+            )
+        })?;
+        let raw_json: serde_json::Value = serde_json::from_str(&raw_text).map_err(|e| {
+            AppError::new(
+                "update-install",
+                t!("解析更新缓存元数据失败: %{err}", err = e),
+            )
+        })?;
+        let restored = updater.restore_update(raw_json).map_err(|e| {
+            AppError::new("update-install", t!("恢复更新元数据失败: %{err}", err = e))
+        })?;
         let Some(update) = restored else {
             // restore_update 返回 None 表示当前应用版本已不低于该发布。
             saw_current = true;
@@ -588,33 +598,40 @@ fn install_from_candidates(app: &AppHandle, version: &str) -> Result<(), AppErro
         if update.version != version {
             return Err(AppError::new(
                 "update-install",
-                "可用更新版本已变化，请重新下载",
+                t!("可用更新版本已变化，请重新下载"),
             ));
         }
         let part = part_from_sidecar(&sidecar);
-        let bytes = std::fs::read(&part)
-            .map_err(|e| AppError::new("update-install", format!("读取已下载更新包失败: {e}")))?;
+        let bytes = std::fs::read(&part).map_err(|e| {
+            AppError::new(
+                "update-install",
+                t!("读取已下载更新包失败: %{err}", err = e),
+            )
+        })?;
         if let Err(e) = update.verify(&bytes) {
             last_err = Some(AppError::new(
                 "update-install",
-                format!("更新包签名校验失败: {e}"),
+                t!("更新包签名校验失败: %{err}", err = e),
             ));
             continue;
         }
         update
             .install(&bytes)
-            .map_err(|e| AppError::new("update-install", format!("安装更新失败: {e}")))?;
+            .map_err(|e| AppError::new("update-install", t!("安装更新失败: %{err}", err = e)))?;
         return Ok(());
     }
     if let Some(err) = last_err {
         return Err(err);
     }
     if saw_current {
-        return Err(AppError::new("update-latest", "当前版本已是最新，无需安装"));
+        return Err(AppError::new(
+            "update-latest",
+            t!("当前版本已是最新，无需安装"),
+        ));
     }
     Err(AppError::new(
         "update-install",
-        "找不到可安装的更新包，请重新下载",
+        t!("找不到可安装的更新包，请重新下载"),
     ))
 }
 
@@ -625,7 +642,7 @@ pub async fn install_downloaded_update(app: AppHandle, version: String) -> Resul
         .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
         .is_err()
     {
-        return Err(AppError::new("update-busy", "更新正在处理中，请稍候"));
+        return Err(AppError::new("update-busy", t!("更新正在处理中，请稍候")));
     }
     let result = install_from_candidates(&app, &version);
     UPDATE_DOWNLOADING.store(false, Ordering::Release);
