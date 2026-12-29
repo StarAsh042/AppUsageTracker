@@ -163,40 +163,48 @@ pub struct WindowGeometry {
     pub height: u32,
 }
 
-/// monitors 使用物理像素，主屏在首位。
+/// monitors 是可用区域（物理像素，主屏在首位），返回的几何保证完整落在所选区域内。
 pub fn resolve_geometry(
     saved: &WindowGeometry,
     monitors: &[(i32, i32, u32, u32)],
     default_size: (u32, u32),
 ) -> WindowGeometry {
-    let fits_on_a_monitor = monitors.iter().any(|&(mx, my, mw, mh)| {
+    let monitor = monitors.iter().copied().find(|&(mx, my, mw, mh)| {
         saved.x >= mx
-            && saved.x <= mx.saturating_add(mw as i32)
+            && saved.x < mx.saturating_add(mw as i32)
             && saved.y >= my
-            && saved.y <= my.saturating_add(mh as i32)
+            && saved.y < my.saturating_add(mh as i32)
     });
-    if saved.width > 0 && saved.height > 0 && fits_on_a_monitor {
-        return saved.clone();
+    if saved.width > 0
+        && saved.height > 0
+        && let Some((mx, my, mw, mh)) = monitor
+    {
+        let width = saved.width.min(mw);
+        let height = saved.height.min(mh);
+        let max_x = mx.saturating_add(mw.saturating_sub(width) as i32);
+        let max_y = my.saturating_add(mh.saturating_sub(height) as i32);
+        return WindowGeometry {
+            x: saved.x.clamp(mx, max_x),
+            y: saved.y.clamp(my, max_y),
+            width,
+            height,
+        };
     }
 
-    let (width, height) = default_size;
+    let (default_width, default_height) = default_size;
     let Some(&(mx, my, mw, mh)) = monitors.first() else {
         return WindowGeometry {
             x: 0,
             y: 0,
-            width,
-            height,
+            width: default_width,
+            height: default_height,
         };
     };
-    let x = mx
-        .saturating_add((mw.saturating_sub(width) / 2) as i32)
-        .max(mx);
-    let y = my
-        .saturating_add((mh.saturating_sub(height) / 2) as i32)
-        .max(my);
+    let width = default_width.min(mw);
+    let height = default_height.min(mh);
     WindowGeometry {
-        x,
-        y,
+        x: mx.saturating_add((mw.saturating_sub(width) / 2) as i32),
+        y: my.saturating_add((mh.saturating_sub(height) / 2) as i32),
         width,
         height,
     }
@@ -632,10 +640,38 @@ mod tests {
     }
 
     #[test]
-    fn 显示器右边界和下边界算作有效位置() {
+    fn 显示器右边界和下边界之外回落到主屏中心() {
         let monitors = [(0, 0, 1920, 1080)];
         let saved = geometry(1920, 1080, 400, 300);
         let resolved = resolve_geometry(&saved, &monitors, (1080, 760));
-        assert_geometry(&resolved, &saved);
+        assert_geometry(&resolved, &geometry(420, 160, 1080, 760));
+    }
+
+    #[test]
+    fn 窗口底部超出工作区时被夹紧() {
+        let saved = geometry(180, 48, 1394, 1037);
+        let resolved = resolve_geometry(&saved, &[(0, 0, 1920, 1040)], (1080, 760));
+        assert_geometry(&resolved, &geometry(180, 3, 1394, 1037));
+    }
+
+    #[test]
+    fn 窗口尺寸大于工作区时被夹紧() {
+        let saved = geometry(0, 0, 4000, 3000);
+        let resolved = resolve_geometry(&saved, &[(0, 0, 1920, 1040)], (1080, 760));
+        assert_geometry(&resolved, &geometry(0, 0, 1920, 1040));
+    }
+
+    #[test]
+    fn 窗口右下部越界时平移夹紧() {
+        let saved = geometry(1500, 900, 500, 400);
+        let resolved = resolve_geometry(&saved, &[(0, 0, 1920, 1040)], (1080, 760));
+        assert_geometry(&resolved, &geometry(1420, 640, 500, 400));
+    }
+
+    #[test]
+    fn 小屏回退默认尺寸也夹紧() {
+        let saved = geometry(0, 0, 0, 0);
+        let resolved = resolve_geometry(&saved, &[(0, 0, 800, 600)], (1080, 760));
+        assert_geometry(&resolved, &geometry(0, 0, 800, 600));
     }
 }

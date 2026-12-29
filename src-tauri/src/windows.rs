@@ -37,25 +37,31 @@ fn is_expanded_widget_size(outer_size: (u32, u32), scale_factor: f64, compact: b
         && (outer_size.1 as f64 - eh * scale_factor).abs() < 8.0
 }
 
-fn current_monitors(app: &AppHandle) -> Vec<(i32, i32, u32, u32)> {
+fn monitor_bounds(m: &tauri::Monitor) -> (i32, i32, u32, u32) {
+    let work = m.work_area();
+    if work.size.width > 0 && work.size.height > 0 {
+        (
+            work.position.x,
+            work.position.y,
+            work.size.width,
+            work.size.height,
+        )
+    } else {
+        let p = m.position();
+        let s = m.size();
+        (p.x, p.y, s.width, s.height)
+    }
+}
+
+fn current_work_areas(app: &AppHandle) -> Vec<(i32, i32, u32, u32)> {
     let mut monitors: Vec<(i32, i32, u32, u32)> = app
         .available_monitors()
         .ok()
-        .map(|list| {
-            list.into_iter()
-                .map(|m| {
-                    let p = m.position();
-                    let s = m.size();
-                    (p.x, p.y, s.width, s.height)
-                })
-                .collect()
-        })
+        .map(|list| list.iter().map(monitor_bounds).collect())
         .unwrap_or_default();
     if monitors.is_empty() {
         if let Ok(Some(m)) = app.primary_monitor() {
-            let p = m.position();
-            let s = m.size();
-            monitors.push((p.x, p.y, s.width, s.height));
+            monitors.push(monitor_bounds(&m));
         }
     }
     monitors
@@ -108,7 +114,7 @@ pub(crate) fn setup_main_window(app: &AppHandle) {
             settings.window.main.clone()
         };
         if saved.width > 0 && saved.height > 0 {
-            let geometry = resolve_geometry(&saved, &current_monitors(app), (1080, 760));
+            let geometry = resolve_geometry(&saved, &current_work_areas(app), (1080, 760));
             let _ = w.set_position(PhysicalPosition::new(geometry.x, geometry.y));
             let _ = w.set_size(PhysicalSize::new(geometry.width, geometry.height));
         }
@@ -174,7 +180,7 @@ pub(crate) fn create_widget_window(app: &AppHandle) -> tauri::Result<()> {
     let restored_widget = if saved_widget.width > 0 && saved_widget.height > 0 {
         Some(resolve_geometry(
             &saved_widget,
-            &current_monitors(app),
+            &current_work_areas(app),
             (w as u32, h as u32),
         ))
     } else {
