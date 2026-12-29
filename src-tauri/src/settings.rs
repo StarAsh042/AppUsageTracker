@@ -305,13 +305,20 @@ pub(crate) fn save_settings(
             ));
         }
     }
-    let old_dir = state.settings.lock_or_recover().data_directory.clone();
+    let (old_dir, old_autostart) = {
+        let current = state.settings.lock_or_recover();
+        (current.data_directory.clone(), current.start_with_windows)
+    };
     let dir_changed = old_dir != settings.data_directory;
 
-    autostart::set(
-        settings.start_with_windows,
-        &std::env::current_exe()?.to_string_lossy(),
-    )?;
+    // 只在开关变化时写注册表：保存其它设置不需要碰 HKCU Run，也不该因为
+    // 注册表写入受限而整次保存失败。
+    if old_autostart != settings.start_with_windows {
+        autostart::set(
+            settings.start_with_windows,
+            &std::env::current_exe()?.to_string_lossy(),
+        )?;
+    }
 
     if dir_changed {
         std::fs::create_dir_all(&settings.data_directory)?;
