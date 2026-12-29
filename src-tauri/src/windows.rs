@@ -74,7 +74,7 @@ fn record_window_geometry(app: &AppHandle, geometry: WindowGeometry, save: bool)
         settings.window.main = geometry;
     }
     if save {
-        save_settings_file(app);
+        let _ = save_settings_file(app);
     }
 }
 
@@ -582,7 +582,7 @@ pub(crate) fn apply_widget_prefs(app: &AppHandle, prefs: &WidgetPrefs) {
         let mut s = state.settings.lock_or_recover();
         s.widget = prefs.clone();
     }
-    save_settings_file(app);
+    let _ = save_settings_file(app);
     if let Some(win) = app.get_webview_window("widget") {
         let _ = win.set_always_on_top(prefs.always_on_top);
         if !prefs.edge_snap && !app.state::<AppState>().widget_anim.load(Ordering::Relaxed) {

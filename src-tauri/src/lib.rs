@@ -536,7 +536,7 @@ pub fn run() {
                         }
                     }
                 }
-                settings::save_settings_file(app);
+                let _ = settings::save_settings_file(app);
             }
         });
 }
