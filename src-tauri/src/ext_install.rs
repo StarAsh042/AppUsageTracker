@@ -1,6 +1,7 @@
 //! 浏览器扩展安装：内置扩展落盘、CRX3 打包、注册表注册与 17 款 Chromium 浏览器的智能安装。
 //!
 //! 从 lib.rs 整体搬出（拆分第五步），行为不变。
+use rust_i18n::t;
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager};
 
@@ -244,12 +245,15 @@ fn pack_extension(
     }
     let out = cmd
         .output()
-        .map_err(|e| AppError::new("pack", format!("启动浏览器失败: {e}")))?;
+        .map_err(|e| AppError::new("pack", t!("启动浏览器失败: %{err}", err = e)))?;
     let _ = std::fs::remove_dir_all(&profile);
     if !crx.is_file() {
         let stderr = String::from_utf8_lossy(&out.stderr);
         let brief: String = stderr.chars().take(300).collect();
-        return Err(AppError::new("pack", format!("打包失败: {}", brief.trim())));
+        return Err(AppError::new(
+            "pack",
+            t!("打包失败: %{brief}", brief = brief.trim()),
+        ));
     }
     // 首次打包时浏览器会在扩展目录旁生成 <name>.pem，保存为共享密钥
     if !shared_pem.is_file() {
@@ -358,16 +362,16 @@ fn register_external_extension(
         match hkcu.create_subkey(&key_path) {
             Ok((key, _)) => {
                 if let Err(e) = key.set_value("path", &crx_path) {
-                    last_err = format!("写入扩展路径失败: {e}");
+                    last_err = t!("写入扩展路径失败: %{err}", err = e).to_string();
                     continue;
                 }
                 if let Err(e) = key.set_value("version", &ver) {
-                    last_err = format!("写入扩展版本失败: {e}");
+                    last_err = t!("写入扩展版本失败: %{err}", err = e).to_string();
                     continue;
                 }
                 any = true;
             }
-            Err(e) => last_err = format!("打开注册表失败: {e}"),
+            Err(e) => last_err = t!("打开注册表失败: %{err}", err = e).to_string(),
         }
     }
     if any { Ok(()) } else { Err(last_err) }
@@ -394,11 +398,11 @@ fn materialize_extension(dst: &std::path::Path) -> Result<(), AppError> {
         let _ = std::fs::remove_dir_all(dst);
     }
     std::fs::create_dir_all(dst)
-        .map_err(|e| AppError::new("ext-write", format!("创建扩展目录失败: {e}")))?;
+        .map_err(|e| AppError::new("ext-write", t!("创建扩展目录失败: %{err}", err = e)))?;
     std::fs::write(dst.join("manifest.json"), EMBEDDED_MANIFEST)
-        .map_err(|e| AppError::new("ext-write", format!("写出 manifest 失败: {e}")))?;
+        .map_err(|e| AppError::new("ext-write", t!("写出 manifest 失败: %{err}", err = e)))?;
     std::fs::write(dst.join("background.js"), EMBEDDED_BACKGROUND)
-        .map_err(|e| AppError::new("ext-write", format!("写出 background 失败: {e}")))?;
+        .map_err(|e| AppError::new("ext-write", t!("写出 background 失败: %{err}", err = e)))?;
     Ok(())
 }
 
@@ -412,7 +416,10 @@ fn validate_extension_manifest(dir: &std::path::Path) -> Result<(), AppError> {
     if !name.contains("AppUsageTracker") {
         return Err(AppError::new(
             "ext-content",
-            format!("扩展目录内容异常（name={name}），已中止安装"),
+            t!(
+                "扩展目录内容异常（name=%{name}），已中止安装",
+                name = name.as_str()
+            ),
         ));
     }
     Ok(())
@@ -431,7 +438,7 @@ fn install_extension_blocking(app: &AppHandle) -> Result<Vec<ExtInstallResult>, 
     };
     let base = std::path::Path::new(&data_dir).join("browser-ext");
     std::fs::create_dir_all(&base)
-        .map_err(|e| AppError::new("ext-write", format!("创建目录失败: {e}")))?;
+        .map_err(|e| AppError::new("ext-write", t!("创建目录失败: %{err}", err = e)))?;
     // 旧版残留：按浏览器分目录的 CRX / pem 已不再使用
     cleanup_legacy_dirs(&base);
 
@@ -480,7 +487,8 @@ fn install_extension_blocking(app: &AppHandle) -> Result<Vec<ExtInstallResult>, 
         Some(p) => p,
         None => {
             cleanup_stale_extensions(&base, None, &all_roots);
-            let message = pack_errors.join("；");
+            let sep = t!("；");
+            let message = pack_errors.join(sep.as_ref());
             return Ok(detected
                 .iter()
                 .map(|(spec, _)| ExtInstallResult {
@@ -498,7 +506,7 @@ fn install_extension_blocking(app: &AppHandle) -> Result<Vec<ExtInstallResult>, 
         Some(h) => h,
         None => {
             cleanup_stale_extensions(&base, None, &all_roots);
-            let message = "打包产物无效，请改用手动安装".to_string();
+            let message = t!("打包产物无效，请改用手动安装").to_string();
             return Ok(detected
                 .iter()
                 .map(|(spec, _)| ExtInstallResult {
@@ -564,7 +572,7 @@ pub(crate) async fn smart_install_extension(
 ) -> Result<Vec<ExtInstallResult>, AppError> {
     tauri::async_runtime::spawn_blocking(move || install_extension_blocking(&app))
         .await
-        .map_err(|e| AppError::new("ext-task", format!("安装任务失败: {e}")))?
+        .map_err(|e| AppError::new("ext-task", t!("安装任务失败: %{err}", err = e)))?
 }
 
 /// 打开浏览器扩展管理页。
@@ -574,7 +582,7 @@ pub(crate) fn open_browser_ext_page(browser: String) -> Result<(), AppError> {
         .iter()
         .find(|s| s.key == browser)
         .map(|s| s.ext_page)
-        .ok_or_else(|| AppError::new("ext-browser", "未知浏览器"))?;
+        .ok_or_else(|| AppError::new("ext-browser", t!("未知浏览器")))?;
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;

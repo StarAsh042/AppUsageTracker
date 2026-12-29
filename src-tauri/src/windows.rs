@@ -640,7 +640,7 @@ pub(crate) fn show_widget_menu(app: AppHandle) -> Result<(), AppError> {
     // 用稳定的 get_webview_window + popup_menu，避免为这一个调用点开启 tauri 的 unstable feature。
     let window = app
         .get_webview_window("widget")
-        .ok_or_else(|| AppError::new("widget-missing", "悬浮窗未创建"))?;
+        .ok_or_else(|| AppError::new("widget-missing", t!("悬浮窗未创建")))?;
     let prefs = {
         app.state::<AppState>()
             .settings

@@ -289,19 +289,25 @@ pub(crate) fn save_settings(
         let main_hk: Shortcut = settings.hotkey_main.parse().map_err(|_| {
             AppError::new(
                 "hotkey-invalid",
-                format!("主界面热键无效: {}", settings.hotkey_main),
+                t!(
+                    "主界面热键无效: %{hotkey}",
+                    hotkey = settings.hotkey_main.as_str()
+                ),
             )
         })?;
         let widget_hk: Shortcut = settings.hotkey_widget.parse().map_err(|_| {
             AppError::new(
                 "hotkey-invalid",
-                format!("悬浮窗热键无效: {}", settings.hotkey_widget),
+                t!(
+                    "悬浮窗热键无效: %{hotkey}",
+                    hotkey = settings.hotkey_widget.as_str()
+                ),
             )
         })?;
         if main_hk == widget_hk {
             return Err(AppError::new(
                 "hotkey-duplicate",
-                "主界面与悬浮窗热键不能相同",
+                t!("主界面与悬浮窗热键不能相同"),
             ));
         }
     }
@@ -489,11 +495,11 @@ pub(crate) fn save_category_rules(
     rules: Vec<CategoryRuleDef>,
 ) -> Result<(), AppError> {
     if rules.is_empty() {
-        return Err(AppError::new("rules-empty", "至少保留一条分类规则"));
+        return Err(AppError::new("rules-empty", t!("至少保留一条分类规则")));
     }
     for r in &rules {
         if r.name.trim().is_empty() || r.keywords.is_empty() {
-            return Err(AppError::new("rules-empty", "分类名与关键词不能为空"));
+            return Err(AppError::new("rules-empty", t!("分类名与关键词不能为空")));
         }
     }
     {

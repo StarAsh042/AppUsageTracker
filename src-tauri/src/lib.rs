@@ -302,7 +302,10 @@ pub fn run() {
                                 dest.display()
                             );
                             let rebuilt = SqliteStore::open(&db_path).map_err(|e| {
-                                AppError::new("db", format!("重建数据库失败，已保留损坏文件: {e}"))
+                                AppError::new(
+                                    "db",
+                                    t!("重建数据库失败，已保留损坏文件: %{err}", err = e),
+                                )
                             })?;
                             let _ = app
                                 .handle()
@@ -319,7 +322,11 @@ pub fn run() {
                         Err(e) => {
                             return Err(AppError::new(
                                 "db",
-                                format!("打开数据库失败，且无法改名留档 {db_path}: {e}"),
+                                t!(
+                                    "打开数据库失败，且无法改名留档 %{path}: %{err}",
+                                    path = db_path.as_str(),
+                                    err = e
+                                ),
                             )
                             .into());
                         }
