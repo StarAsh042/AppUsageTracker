@@ -28,7 +28,7 @@ function hasKey(key: string): boolean {
 describe('en-US 词条完整性', () => {
   it('原始 JSON 没有重复 key，所有译文非空', () => {
     const counts = new Map<string, number>();
-    for (const m of enRaw.matchAll(/^  "((?:\\.|[^"\\])*)"\s*:/gm)) {
+    for (const m of enRaw.matchAll(/^ {2}"((?:\\.|[^"\\])*)"\s*:/gm)) {
       const key = JSON.parse('"' + m[1] + '"') as string;
       counts.set(key, (counts.get(key) ?? 0) + 1);
     }
