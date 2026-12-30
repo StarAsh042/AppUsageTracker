@@ -14,15 +14,12 @@
   let { bars, compact = false, empty = '' }: { bars: TrendBar[]; compact?: boolean; empty?: string } = $props();
 </script>
 
-<div class="bars" class:compact>
+<div class={['bars', { compact }]}>
   {#each bars as b (b.key)}
     <div class="col" title={b.title}>
       <div class="wrap">
         <div
-          class="fill"
-          class:score={b.score}
-          class:good={b.tone === 'good'}
-          class:bad={b.tone === 'bad'}
+          class={['fill', { score: b.score, good: b.tone === 'good', bad: b.tone === 'bad' }]}
           style="height:{b.percent}%"
         ></div>
       </div>

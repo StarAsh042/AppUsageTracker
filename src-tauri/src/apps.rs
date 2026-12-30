@@ -11,11 +11,11 @@ use tauri::{AppHandle, Manager};
 #[cfg(windows)]
 use tracker_core::category::UNCATEGORIZED;
 
+use crate::AppState;
 use crate::dashboard::DashboardTrendPoint;
 use crate::error::AppError;
 use crate::settings::display_alias;
 use crate::sync::MutexExt;
-use crate::AppState;
 
 #[derive(Serialize, Clone)]
 pub(crate) struct AppDetail {

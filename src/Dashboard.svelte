@@ -387,7 +387,7 @@
           </div>
         {/if}
         {#if deltaPct !== null}
-          <div class="delta" class:up={deltaPct >= 0} class:down={deltaPct < 0}>
+          <div class={['delta', { up: deltaPct >= 0, down: deltaPct < 0 }]}>
             {t('较上一周期')}
             {deltaPct >= 0 ? '+' : ''}{deltaPct.toFixed(1)}%
           </div>
@@ -441,10 +441,10 @@
             <div class="panel-title trend-head">
               <span>{trendMode === 'duration' ? t('每日活跃') : t('效率趋势')}</span>
               <span class="t-switch">
-                <button class:on={trendMode === 'duration'} onclick={() => (trendMode = 'duration')}>
+                <button class={{ on: trendMode === 'duration' }} onclick={() => (trendMode = 'duration')}>
                   {t('时长')}
                 </button>
-                <button class:on={trendMode === 'score'} onclick={() => (trendMode = 'score')}>{t('效率')}</button>
+                <button class={{ on: trendMode === 'score' }} onclick={() => (trendMode = 'score')}>{t('效率')}</button>
               </span>
             </div>
             <TrendChart bars={trendBars} empty={t('暂无数据')} />
@@ -470,8 +470,8 @@
 </div>
 
 {#if detail}
-  <!-- 窄化用 @const 落到局部变量：snippet 内部访问外层 detail 时 TS 拿不到非空推断 -->
-  {@const d = detail}
+  <!-- 用声明标签把 detail 窄化到局部变量：snippet 内部访问外层 detail 时 TS 拿不到非空推断 -->
+  {const d = $derived(detail)}
   <Modal label={aliasName(d.app_key, d.display_name)} onclose={() => (detail = null)}>
     {#snippet head()}
       <div class="m-name">{aliasName(d.app_key, d.display_name)}</div>
@@ -495,7 +495,7 @@
   <div class="ctx-menu" style="left:{menu.x}px; top:{menu.y}px">
     <div class="ctx-title">{t('设置分类')}</div>
     {#each categories as c (c)}
-      <button class="ctx-item" class:current={c === menu.current} onclick={() => pickCategory(c)}>
+      <button class={['ctx-item', { current: c === menu.current }]} onclick={() => pickCategory(c)}>
         {#if c === menu.current}<span class="check">✓</span>{/if}
         {c}
       </button>

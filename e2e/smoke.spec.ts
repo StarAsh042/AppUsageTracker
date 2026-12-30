@@ -1,3 +1,6 @@
+import { readFile } from 'node:fs/promises';
+import path from 'node:path';
+
 import { browser, expect } from '@wdio/globals';
 
 describe('R1 startup smoke', () => {
@@ -21,6 +24,23 @@ describe('R1 startup smoke', () => {
       timeoutMsg: '保存确认未出现',
     });
     expect(await status.getText()).toContain('已保存');
+
+    const settingsPath = path.join(process.env.LOCALAPPDATA ?? '', 'AppUsageTracker', 'settings.json');
+    const persistedThreshold = async (): Promise<number | undefined> => {
+      try {
+        const parsed = JSON.parse(await readFile(settingsPath, 'utf8')) as {
+          idle_threshold_seconds?: number;
+        };
+        return parsed.idle_threshold_seconds;
+      } catch {
+        return undefined;
+      }
+    };
+    await browser.waitUntil(async () => (await persistedThreshold()) === 90, {
+      timeout: 10000,
+      timeoutMsg: `settings.json 未写入新阈值: ${settingsPath}`,
+    });
+    expect(await persistedThreshold()).toBe(90);
   });
 
   afterEach(async function () {

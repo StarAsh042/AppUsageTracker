@@ -10,12 +10,12 @@ use tauri::menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem, Submenu};
 use tauri::{
     AppHandle, Emitter, Manager, PhysicalPosition, PhysicalSize, WebviewWindow, WindowEvent,
 };
-use tracker_core::settings::{resolve_geometry, WidgetPrefs, WindowGeometry};
+use tracker_core::settings::{WidgetPrefs, WindowGeometry, resolve_geometry};
 
+use crate::AppState;
 use crate::error::AppError;
 use crate::settings::{save_settings_file, set_widget_visible};
 use crate::sync::MutexExt;
-use crate::AppState;
 use rust_i18n::t;
 
 /// 悬浮窗三种形态（逻辑像素）：贴边收起后只留一根细线（横边横线、竖边竖线）。
@@ -37,25 +37,31 @@ fn is_expanded_widget_size(outer_size: (u32, u32), scale_factor: f64, compact: b
         && (outer_size.1 as f64 - eh * scale_factor).abs() < 8.0
 }
 
-fn current_monitors(app: &AppHandle) -> Vec<(i32, i32, u32, u32)> {
+fn monitor_bounds(m: &tauri::Monitor) -> (i32, i32, u32, u32) {
+    let work = m.work_area();
+    if work.size.width > 0 && work.size.height > 0 {
+        (
+            work.position.x,
+            work.position.y,
+            work.size.width,
+            work.size.height,
+        )
+    } else {
+        let p = m.position();
+        let s = m.size();
+        (p.x, p.y, s.width, s.height)
+    }
+}
+
+fn current_work_areas(app: &AppHandle) -> Vec<(i32, i32, u32, u32)> {
     let mut monitors: Vec<(i32, i32, u32, u32)> = app
         .available_monitors()
         .ok()
-        .map(|list| {
-            list.into_iter()
-                .map(|m| {
-                    let p = m.position();
-                    let s = m.size();
-                    (p.x, p.y, s.width, s.height)
-                })
-                .collect()
-        })
+        .map(|list| list.iter().map(monitor_bounds).collect())
         .unwrap_or_default();
     if monitors.is_empty() {
         if let Ok(Some(m)) = app.primary_monitor() {
-            let p = m.position();
-            let s = m.size();
-            monitors.push((p.x, p.y, s.width, s.height));
+            monitors.push(monitor_bounds(&m));
         }
     }
     monitors
@@ -68,7 +74,7 @@ fn record_window_geometry(app: &AppHandle, geometry: WindowGeometry, save: bool)
         settings.window.main = geometry;
     }
     if save {
-        save_settings_file(app);
+        let _ = save_settings_file(app);
     }
 }
 
@@ -108,7 +114,7 @@ pub(crate) fn setup_main_window(app: &AppHandle) {
             settings.window.main.clone()
         };
         if saved.width > 0 && saved.height > 0 {
-            let geometry = resolve_geometry(&saved, &current_monitors(app), (1080, 760));
+            let geometry = resolve_geometry(&saved, &current_work_areas(app), (1080, 760));
             let _ = w.set_position(PhysicalPosition::new(geometry.x, geometry.y));
             let _ = w.set_size(PhysicalSize::new(geometry.width, geometry.height));
         }
@@ -174,7 +180,7 @@ pub(crate) fn create_widget_window(app: &AppHandle) -> tauri::Result<()> {
     let restored_widget = if saved_widget.width > 0 && saved_widget.height > 0 {
         Some(resolve_geometry(
             &saved_widget,
-            &current_monitors(app),
+            &current_work_areas(app),
             (w as u32, h as u32),
         ))
     } else {
@@ -223,8 +229,8 @@ pub(crate) fn apply_system_backdrop(win: &WebviewWindow, transient: bool) -> boo
     {
         use ::windows::Win32::Foundation::HWND;
         use ::windows::Win32::Graphics::Dwm::{
-            DwmSetWindowAttribute, DWMSBT_MAINWINDOW, DWMSBT_TRANSIENTWINDOW,
-            DWMWA_SYSTEMBACKDROP_TYPE, DWM_SYSTEMBACKDROP_TYPE,
+            DWM_SYSTEMBACKDROP_TYPE, DWMSBT_MAINWINDOW, DWMSBT_TRANSIENTWINDOW,
+            DWMWA_SYSTEMBACKDROP_TYPE, DwmSetWindowAttribute,
         };
         if let Ok(hwnd) = win.hwnd() {
             let backdrop = if transient {
@@ -254,8 +260,8 @@ pub(crate) fn apply_rounded_corners(win: &WebviewWindow) {
     {
         use ::windows::Win32::Foundation::HWND;
         use ::windows::Win32::Graphics::Dwm::{
-            DwmSetWindowAttribute, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND,
-            DWM_WINDOW_CORNER_PREFERENCE,
+            DWM_WINDOW_CORNER_PREFERENCE, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND,
+            DwmSetWindowAttribute,
         };
         if let Ok(hwnd) = win.hwnd() {
             let pref = DWM_WINDOW_CORNER_PREFERENCE(DWMWCP_ROUND.0);
@@ -504,7 +510,7 @@ pub(crate) fn animate_window(
     end_anchor: Option<(i32, i32)>,
     end_edge: Option<&'static str>,
 ) {
-    let gen = ANIM_GEN.fetch_add(1, Ordering::SeqCst) + 1;
+    let r#gen = ANIM_GEN.fetch_add(1, Ordering::SeqCst) + 1;
     let win = win.clone();
     let app = app.clone();
     let steps = 10u64;
@@ -513,7 +519,7 @@ pub(crate) fn animate_window(
         .store(true, Ordering::Relaxed);
     std::thread::spawn(move || {
         for i in 1..=steps {
-            if ANIM_GEN.load(Ordering::SeqCst) != gen {
+            if ANIM_GEN.load(Ordering::SeqCst) != r#gen {
                 app.state::<AppState>()
                     .widget_anim
                     .store(false, Ordering::Relaxed);
@@ -531,7 +537,7 @@ pub(crate) fn animate_window(
             ));
             std::thread::sleep(std::time::Duration::from_millis(ms / steps));
         }
-        if ANIM_GEN.load(Ordering::SeqCst) == gen {
+        if ANIM_GEN.load(Ordering::SeqCst) == r#gen {
             let _ = win.set_size(tauri::LogicalSize::new(to.2, to.3));
             let _ = win.set_position(PhysicalPosition::new(to.0 as i32, to.1 as i32));
             if let Some((ax, ay)) = end_anchor {
@@ -576,7 +582,7 @@ pub(crate) fn apply_widget_prefs(app: &AppHandle, prefs: &WidgetPrefs) {
         let mut s = state.settings.lock_or_recover();
         s.widget = prefs.clone();
     }
-    save_settings_file(app);
+    let _ = save_settings_file(app);
     if let Some(win) = app.get_webview_window("widget") {
         let _ = win.set_always_on_top(prefs.always_on_top);
         if !prefs.edge_snap && !app.state::<AppState>().widget_anim.load(Ordering::Relaxed) {
@@ -640,7 +646,7 @@ pub(crate) fn show_widget_menu(app: AppHandle) -> Result<(), AppError> {
     // 用稳定的 get_webview_window + popup_menu，避免为这一个调用点开启 tauri 的 unstable feature。
     let window = app
         .get_webview_window("widget")
-        .ok_or_else(|| AppError::new("widget-missing", "悬浮窗未创建"))?;
+        .ok_or_else(|| AppError::new("widget-missing", t!("悬浮窗未创建")))?;
     let prefs = {
         app.state::<AppState>()
             .settings

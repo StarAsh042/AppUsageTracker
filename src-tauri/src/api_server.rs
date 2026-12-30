@@ -8,11 +8,11 @@ use chrono::Local;
 use tauri::{AppHandle, Emitter, Manager};
 use tracker_core::models::WebInterval;
 
+use crate::AppState;
 use crate::dashboard::build_dashboard;
 use crate::live::live_status;
 use crate::sync::MutexExt;
 use crate::timeline::timeline_data;
-use crate::AppState;
 
 static API_GEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
@@ -36,7 +36,7 @@ pub(crate) fn spawn_api_server(app: &AppHandle) {
         }
         *last = Some((enabled, port));
     }
-    let gen = API_GEN.fetch_add(1, Ordering::SeqCst) + 1;
+    let r#gen = API_GEN.fetch_add(1, Ordering::SeqCst) + 1;
     if !enabled {
         return;
     }
@@ -58,7 +58,7 @@ pub(crate) fn spawn_api_server(app: &AppHandle) {
         let tx = spawn_workers(API_WORKERS, API_QUEUE, move |stream| {
             handle_api(&worker_app, stream)
         });
-        accept_loop(listener, tx, move || should_stop(gen));
+        accept_loop(listener, tx, move || should_stop(r#gen));
     });
 }
 
@@ -80,11 +80,13 @@ where
     for _ in 0..workers {
         let rx = rx.clone();
         let handler = handler.clone();
-        std::thread::spawn(move || loop {
-            let next = rx.lock_or_recover().recv();
-            let Ok(stream) = next else { break };
-            let _ = stream.set_read_timeout(Some(std::time::Duration::from_secs(2)));
-            handler(stream);
+        std::thread::spawn(move || {
+            loop {
+                let next = rx.lock_or_recover().recv();
+                let Ok(stream) = next else { break };
+                let _ = stream.set_read_timeout(Some(std::time::Duration::from_secs(2)));
+                handler(stream);
+            }
         });
     }
     tx
@@ -94,8 +96,8 @@ where
 ///
 /// 单独成函数是为了能测。「刚启动时代际就等于自己」这个前提一旦写反，
 /// 线程会立刻退出，端口从头到尾没监听，而且一行日志都不留。
-fn should_stop(gen: u64) -> bool {
-    API_GEN.load(Ordering::SeqCst) != gen
+fn should_stop(r#gen: u64) -> bool {
+    API_GEN.load(Ordering::SeqCst) != r#gen
 }
 
 /// 接受连接并投递给处理池；队列满时直接回 503 然后断开。
@@ -629,13 +631,13 @@ mod tests {
 
     #[test]
     fn 刚启动的代际继续监听被顶掉之后才退出() {
-        let gen = API_GEN.fetch_add(1, Ordering::SeqCst) + 1;
+        let r#gen = API_GEN.fetch_add(1, Ordering::SeqCst) + 1;
         assert!(
-            !should_stop(gen),
+            !should_stop(r#gen),
             "刚把自己记成当前代际，这时端口必须继续监听"
         );
 
         API_GEN.fetch_add(1, Ordering::SeqCst);
-        assert!(should_stop(gen), "被下一次启动顶掉的旧代际必须退出");
+        assert!(should_stop(r#gen), "被下一次启动顶掉的旧代际必须退出");
     }
 }

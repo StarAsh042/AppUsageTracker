@@ -18,7 +18,7 @@ use tracker_core::fmt::fmt_hms;
 
 use crate::live::live_status;
 use crate::sync::MutexExt;
-use crate::{version_info, AppState};
+use crate::{AppState, version_info};
 
 /// 连续落库失败次数。归零时说明上一轮已经写过一次成功的。
 static FLUSH_FAILURES: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
