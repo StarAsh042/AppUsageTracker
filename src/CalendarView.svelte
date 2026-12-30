@@ -148,7 +148,7 @@
   <div class="toolbar">
     <div class="mode-switch">
       <button
-        class:on={mode === 'month'}
+        class={{ on: mode === 'month' }}
         onclick={() => {
           mode = 'month';
         }}
@@ -156,7 +156,7 @@
         {t('月')}
       </button>
       <button
-        class:on={mode === 'year'}
+        class={{ on: mode === 'year' }}
         onclick={() => {
           mode = 'year';
         }}
@@ -192,7 +192,7 @@
         <div class="yh-body">
           <div class="yh-days">
             {#each $lang === 'en' ? ['M', '', 'W', '', 'F', '', 'S'] : ['一', '', '三', '', '五', '', '日'] as d, i (i)}
-              <span class="yh-day" class:visible={i % 2 === 0}>{d}</span>
+              <span class={['yh-day', { visible: i % 2 === 0 }]}>{d}</span>
             {/each}
           </div>
           <div class="yh-grid">
@@ -201,8 +201,7 @@
                 {#each week as cell (cell.date)}
                   {#if cell}
                     <button
-                      class="yh-cell"
-                      class:today={cell.date === todayKey}
+                      class={['yh-cell', { today: cell.date === todayKey }]}
                       style="background:{cell.seconds !== undefined
                         ? heat(cell.seconds, yearMax)
                         : 'color-mix(in srgb, var(--border) 30%, transparent)'}"
@@ -233,18 +232,17 @@
   {:else}
     <div class="panel">
       <div class="week-head">
-        {#each WEEK_CN as w (w)}<span>{w}</span>{/each}
+        {#each WEEK_CN as w, i (i)}<span>{w}</span>{/each}
       </div>
       <div class="grid">
         {#each grid.cells as d, i (i)}
           {#if d === null}
             <span class="cell empty-cell"></span>
           {:else}
-            {@const key = keyOf(grid.y, grid.m, d)}
-            {@const seconds = trend.get(key)}
+            {const key = $derived(keyOf(grid.y, grid.m, d))}
+            {const seconds = $derived(trend.get(key))}
             <button
-              class="cell"
-              class:today={key === todayKey}
+              class={['cell', { today: key === todayKey }]}
               style="background:{heat(seconds, maxSeconds)}"
               onclick={() => pick(d)}
               title="{key}{seconds !== undefined ? ' · ' + fmtDuration(seconds) : ''}"

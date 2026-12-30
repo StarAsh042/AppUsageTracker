@@ -4,6 +4,7 @@
 // 按「上次可用优先、失败才切换」选择；不再强制 no_proxy 或重写下载通道。
 
 use chrono::{Local, Timelike};
+use rust_i18n::t;
 use serde::Serialize;
 use std::io::Write;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -11,9 +12,9 @@ use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter, Manager};
 use tauri_plugin_updater::{Update, UpdaterExt};
 
+use crate::AppState;
 use crate::error::AppError;
 use crate::sync::MutexExt;
-use crate::AppState;
 
 const OFFICIAL_LATEST: &str =
     "https://github.com/StarAsh042/AppUsageTracker/releases/latest/download/latest.json";
@@ -22,6 +23,7 @@ const GH_PROXY_PREFIX: &str = "https://gh-proxy.com/";
 const SCHEDULER_TICK_SECS: u64 = 60;
 const MAX_DOWNLOAD_ATTEMPTS: u8 = 4;
 const PROGRESS_STEP_BYTES: u64 = 256 * 1024;
+const RETRY_BACKOFF_SECS: [u64; 3] = [60, 120, 300];
 static UPDATE_DOWNLOADING: AtomicBool = AtomicBool::new(false);
 
 /// 已验证可用的更新端点。
@@ -64,7 +66,7 @@ pub fn rewrite_asset_url(original: &url::Url, method: UpdateMethod) -> Result<ur
     if !matches!(original.scheme(), "https") {
         return Err(AppError::new(
             "update-url",
-            format!("不支持的下载链接: {raw}"),
+            t!("不支持的下载链接: %{raw}", raw = raw),
         ));
     }
     let stripped = raw
@@ -76,7 +78,8 @@ pub fn rewrite_asset_url(original: &url::Url, method: UpdateMethod) -> Result<ur
         (UpdateMethod::GhProxy, Some(s)) => format!("{GH_PROXY_PREFIX}{s}"),
         (UpdateMethod::GhProxy, None) => format!("{GH_PROXY_PREFIX}{raw}"),
     };
-    url::Url::parse(&target).map_err(|e| AppError::new("update-url", format!("URL 重写失败: {e}")))
+    url::Url::parse(&target)
+        .map_err(|e| AppError::new("update-url", t!("URL 重写失败: %{err}", err = e)))
 }
 
 /// candidate 是否严格高于 current 与 ignored（忽略同版本、降级不提示）。
@@ -118,11 +121,11 @@ async fn check_with_methods(app: &AppHandle) -> Result<(Update, UpdateMethod), A
         let builder = app
             .updater_builder()
             .endpoints(vec![manifest_url(method)])
-            .map_err(|e| AppError::new("update-endpoint", format!("端点配置失败: {e}")))?;
+            .map_err(|e| AppError::new("update-endpoint", t!("端点配置失败: %{err}", err = e)))?;
         // 系统代理可用；直连环境由 reqwest 自然失败后切换端点。
         let check = builder
             .build()
-            .map_err(|e| AppError::new("update-init", format!("初始化更新器失败: {e}")))?
+            .map_err(|e| AppError::new("update-init", t!("初始化更新器失败: %{err}", err = e)))?
             .check()
             .await;
         match check {
@@ -132,7 +135,7 @@ async fn check_with_methods(app: &AppHandle) -> Result<(Update, UpdateMethod), A
             }
             Ok(None) => {
                 remember_update_attempt(app, None, Some(method));
-                return Err(AppError::new("update-latest", "当前已是最新版本"));
+                return Err(AppError::new("update-latest", t!("当前已是最新版本")));
             }
             Err(e) => {
                 log::warn!("更新端点 {} 检查失败: {e}", method.as_str());
@@ -142,7 +145,7 @@ async fn check_with_methods(app: &AppHandle) -> Result<(Update, UpdateMethod), A
     }
     Err(AppError::new(
         "update-check",
-        format!("检查更新失败: {last_err}"),
+        t!("检查更新失败: %{err}", err = last_err.as_str()),
     ))
 }
 
@@ -162,14 +165,14 @@ pub(crate) fn remember_update_attempt(
             s.update_last_working_method = m.as_str().to_string();
         }
     }
-    crate::settings::save_settings_file(app);
+    let _ = crate::settings::save_settings_file(app);
 }
 
 /// 忽略某个版本：写入 ignored_update_version，同版本不再弹窗。
 pub(crate) fn ignore_version(app: &AppHandle, version: &str) {
     let st = app.state::<AppState>();
     st.settings.lock_or_recover().ignored_update_version = version.to_string();
-    crate::settings::save_settings_file(app);
+    let _ = crate::settings::save_settings_file(app);
 }
 
 #[tauri::command]
@@ -182,23 +185,19 @@ pub async fn check_update(app: AppHandle) -> Result<Option<UpdateInfo>, AppError
     }))
 }
 
-#[tauri::command]
-pub async fn install_update(app: AppHandle) -> Result<(), AppError> {
-    let (mut update, method) = check_with_methods(&app).await?;
-    update.download_url = rewrite_asset_url(&update.download_url, method)?;
-    let version = update.version.clone();
-    update
-        .download_and_install(|_, _| {}, || {})
-        .await
-        .map_err(|e| AppError::new("update-install", format!("安装更新失败: {e}")))?;
-    log::info!("已更新到 {version}，应用即将重启");
-    Ok(())
+/// 更新下载状态机的阶段；serde 输出与前端 `UpdateStage` 约定一致。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum UpdateStage {
+    Downloading,
+    Ready,
+    Error,
 }
 
 /// 下载进度事件载荷，供原生 Toast 与设置页订阅。
 #[derive(Serialize, Clone, Debug)]
 pub struct DownloadProgress {
-    pub stage: &'static str,
+    pub stage: UpdateStage,
     pub version: String,
     pub downloaded: u64,
     pub total: Option<u64>,
@@ -206,18 +205,35 @@ pub struct DownloadProgress {
     pub message: Option<String>,
 }
 
+impl DownloadProgress {
+    pub fn new(
+        stage: UpdateStage,
+        version: impl Into<String>,
+        downloaded: u64,
+        total: Option<u64>,
+        message: Option<String>,
+    ) -> Self {
+        Self {
+            stage,
+            version: version.into(),
+            downloaded,
+            total,
+            percent: progress_percent(downloaded, total),
+            message,
+        }
+    }
+}
+
 pub fn emit_progress(app: &AppHandle, p: &DownloadProgress) {
-    let mut payload = p.clone();
-    payload.percent = progress_percent(p.downloaded, p.total);
-    let _ = app.emit("update://progress", &payload);
-    crate::update_toast::show_update_progress(app, &payload);
-    match payload.stage {
-        "ready" => crate::update_toast::show_update_ready(app, &payload.version),
-        "error" => crate::update_toast::show_update_error(
+    let _ = app.emit("update://progress", p);
+    crate::update_toast::show_update_progress(app, p);
+    match p.stage {
+        UpdateStage::Ready => crate::update_toast::show_update_ready(app, &p.version),
+        UpdateStage::Error => crate::update_toast::show_update_error(
             app,
-            payload.message.as_deref().unwrap_or("更新下载失败"),
+            p.message.as_deref().unwrap_or("更新下载失败"),
         ),
-        _ => {}
+        UpdateStage::Downloading => {}
     }
 }
 
@@ -258,6 +274,42 @@ pub fn part_path(
     )))
 }
 
+/// `.part` 旁的元数据侧车路径：`<name>.part.json`。
+fn sidecar_path(part: &std::path::Path) -> std::path::PathBuf {
+    let mut os = part.as_os_str().to_os_string();
+    os.push(".json");
+    std::path::PathBuf::from(os)
+}
+
+fn part_from_sidecar(sidecar: &std::path::Path) -> std::path::PathBuf {
+    let text = sidecar.to_string_lossy();
+    let base = text.strip_suffix(".json").unwrap_or(&text);
+    std::path::PathBuf::from(base)
+}
+
+/// 先写临时文件再重命名，避免进程中断留下半截 JSON。
+fn write_update_sidecar(
+    part: &std::path::Path,
+    raw_json: &serde_json::Value,
+) -> Result<(), AppError> {
+    let sidecar = sidecar_path(part);
+    if let Some(parent) = sidecar.parent() {
+        std::fs::create_dir_all(parent)
+            .map_err(|e| AppError::new("update-cache", t!("创建下载目录失败: %{err}", err = e)))?;
+    }
+    let data = serde_json::to_vec(raw_json)
+        .map_err(|e| AppError::new("update-cache", t!("序列化更新元数据失败: %{err}", err = e)))?;
+    let tmp = sidecar.with_extension("json.tmp");
+    std::fs::write(&tmp, data)
+        .map_err(|e| AppError::new("update-cache", t!("写入更新元数据失败: %{err}", err = e)))?;
+    if sidecar.exists() {
+        let _ = std::fs::remove_file(&sidecar);
+    }
+    std::fs::rename(&tmp, &sidecar)
+        .map_err(|e| AppError::new("update-cache", t!("保存更新元数据失败: %{err}", err = e)))?;
+    Ok(())
+}
+
 /// 解析 `Content-Range: bytes start-end/total`，`*` 表示总长度未知。
 pub fn parse_content_range(header: &str) -> Option<u64> {
     let rest = header.trim().strip_prefix("bytes ")?;
@@ -284,43 +336,38 @@ pub async fn start_update_download(app: AppHandle) -> Result<(), AppError> {
     {
         return Ok(());
     }
-    let (update, method) = match check_with_methods(&app).await {
-        Ok(v) => v,
+    let prepared = async {
+        let (update, method) = check_with_methods(&app).await?;
+        let url = rewrite_asset_url(&update.download_url, method)?;
+        let part = part_path(&app, &update.version, &url)?;
+        write_update_sidecar(&part, &update.raw_json)?;
+        Ok::<_, AppError>((update, url))
+    }
+    .await;
+    match prepared {
+        Ok((update, url)) => {
+            tauri::async_runtime::spawn(async move {
+                download_update(app, update, url).await;
+                UPDATE_DOWNLOADING.store(false, Ordering::Release);
+            });
+            Ok(())
+        }
         Err(e) => {
             UPDATE_DOWNLOADING.store(false, Ordering::Release);
-            return Err(e);
+            Err(e)
         }
-    };
-    let url = match rewrite_asset_url(&update.download_url, method) {
-        Ok(u) => u,
-        Err(e) => {
-            UPDATE_DOWNLOADING.store(false, Ordering::Release);
-            return Err(e);
-        }
-    };
-    let version = update.version;
-    tauri::async_runtime::spawn(async move {
-        download_update(app, version, url).await;
-        UPDATE_DOWNLOADING.store(false, Ordering::Release);
-    });
-    Ok(())
+    }
 }
 
 fn emit_download_error(app: &AppHandle, version: &str, message: impl Into<String>) {
     emit_progress(
         app,
-        &DownloadProgress {
-            stage: "error",
-            version: version.to_string(),
-            downloaded: 0,
-            total: None,
-            percent: 0.0,
-            message: Some(message.into()),
-        },
+        &DownloadProgress::new(UpdateStage::Error, version, 0, None, Some(message.into())),
     );
 }
 
-async fn download_update(app: AppHandle, version: String, url: url::Url) {
+async fn download_update(app: AppHandle, update: Update, url: url::Url) {
+    let version = update.version.clone();
     let part = match part_path(&app, &version, &url) {
         Ok(p) => p,
         Err(e) => {
@@ -345,7 +392,6 @@ async fn download_update(app: AppHandle, version: String, url: url::Url) {
             Ok(r) => r,
             Err(e) => {
                 log::warn!("更新包请求失败（第 {attempt} 次）: {e}");
-                emit_download_error(&app, &version, format!("网络异常，保留断点: {e}"));
                 tokio::time::sleep(Duration::from_secs(2)).await;
                 continue;
             }
@@ -353,14 +399,14 @@ async fn download_update(app: AppHandle, version: String, url: url::Url) {
         let status = resp.status();
         if status.as_u16() == 416 && existing > 0 {
             // 可能已完整下载，先校验；若不通过则清空重来。
-            if verify_part(&app, &version, &part).await {
+            if verify_part(&app, &update, &version, &part) {
                 return;
             }
             let _ = std::fs::remove_file(&part);
             continue;
         }
         if !status.is_success() {
-            emit_download_error(&app, &version, format!("下载失败 HTTP {status}"));
+            log::warn!("更新包下载失败 HTTP {status}（第 {attempt} 次）");
             tokio::time::sleep(Duration::from_secs(2)).await;
             continue;
         }
@@ -400,14 +446,13 @@ async fn download_update(app: AppHandle, version: String, url: url::Url) {
         let mut last_at = Instant::now();
         emit_progress(
             &app,
-            &DownloadProgress {
-                stage: "downloading",
-                version: version.clone(),
+            &DownloadProgress::new(
+                UpdateStage::Downloading,
+                version.clone(),
                 downloaded,
                 total,
-                percent: 0.0,
-                message: None,
-            },
+                None,
+            ),
         );
         let mut stream_err = None;
         loop {
@@ -423,14 +468,13 @@ async fn download_update(app: AppHandle, version: String, url: url::Url) {
                     {
                         emit_progress(
                             &app,
-                            &DownloadProgress {
-                                stage: "downloading",
-                                version: version.clone(),
+                            &DownloadProgress::new(
+                                UpdateStage::Downloading,
+                                version.clone(),
                                 downloaded,
                                 total,
-                                percent: 0.0,
-                                message: None,
-                            },
+                                None,
+                            ),
                         );
                         last_emit = downloaded;
                         last_at = Instant::now();
@@ -446,22 +490,20 @@ async fn download_update(app: AppHandle, version: String, url: url::Url) {
         drop(file);
         if let Some(msg) = stream_err {
             log::warn!("更新包下载中断（第 {attempt} 次）: {msg}");
-            emit_download_error(&app, &version, msg);
             tokio::time::sleep(Duration::from_secs(2)).await;
             continue;
         }
         emit_progress(
             &app,
-            &DownloadProgress {
-                stage: "downloading",
-                version: version.clone(),
+            &DownloadProgress::new(
+                UpdateStage::Downloading,
+                version.clone(),
                 downloaded,
-                total: Some(downloaded),
-                percent: 0.0,
-                message: None,
-            },
+                Some(downloaded),
+                None,
+            ),
         );
-        if verify_part(&app, &version, &part).await {
+        if verify_part(&app, &update, &version, &part) {
             return;
         }
         let _ = std::fs::remove_file(&part);
@@ -469,71 +511,202 @@ async fn download_update(app: AppHandle, version: String, url: url::Url) {
     emit_download_error(&app, &version, "下载重试次数已用尽，请稍后重试");
 }
 
-async fn verify_part(app: &AppHandle, version: &str, part: &std::path::Path) -> bool {
+/// 离线校验给定 Update 与缓存字节；不联网，通过后发出 ready 事件。
+fn verify_part(app: &AppHandle, update: &Update, version: &str, part: &std::path::Path) -> bool {
     let bytes = match std::fs::read(part) {
         Ok(b) if !b.is_empty() => b,
         _ => return false,
     };
-    let (update, _) = match check_with_methods(app).await {
-        Ok(v) => v,
-        Err(e) => {
-            emit_download_error(app, version, e.message);
-            return false;
-        }
-    };
     if update.version != version || update.verify(&bytes).is_err() {
-        emit_download_error(app, version, "更新包签名校验失败，已丢弃缓存");
         return false;
     }
     emit_progress(
         app,
-        &DownloadProgress {
-            stage: "ready",
-            version: version.to_string(),
-            downloaded: bytes.len() as u64,
-            total: Some(bytes.len() as u64),
-            percent: 0.0,
-            message: None,
-        },
+        &DownloadProgress::new(
+            UpdateStage::Ready,
+            version,
+            bytes.len() as u64,
+            Some(bytes.len() as u64),
+            None,
+        ),
     );
     true
 }
 
-/// 从已校验的 `.part` 缓存安装；Windows 上会启动安装程序并退出当前进程。
-#[tauri::command]
-pub async fn install_downloaded_update(app: AppHandle, version: String) -> Result<(), AppError> {
-    let st = app.state::<AppState>();
-    let dir = std::path::PathBuf::from(st.settings.lock_or_recover().data_directory.clone())
-        .join("updates");
-    let stem = version_file_stem(&version);
-    let part = std::fs::read_dir(&dir)
-        .map_err(|e| AppError::new("update-install", format!("找不到已下载更新包: {e}")))?
-        .flatten()
-        .map(|e| e.path())
-        .find(|p| {
-            let name = p.file_name().and_then(|n| n.to_str()).unwrap_or("");
-            name.starts_with(&format!("{stem}-")) && name.ends_with(".part")
-        })
-        .ok_or_else(|| AppError::new("update-install", "更新包尚未下载完成"))?;
-    let bytes = std::fs::read(&part)?;
-    let (update, _) = check_with_methods(&app).await?;
-    if update.version != version {
+/// 扫描 updates 目录中与指定版本匹配、且 .part 与侧车成对存在的候选，按文件名排序。
+fn collect_install_candidates(dir: &std::path::Path, version: &str) -> Vec<std::path::PathBuf> {
+    let stem = version_file_stem(version);
+    let prefix = format!("{stem}-");
+    let mut sidecars: Vec<std::path::PathBuf> = match std::fs::read_dir(dir) {
+        Ok(entries) => entries
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| {
+                let name = p.file_name().and_then(|n| n.to_str()).unwrap_or("");
+                name.starts_with(&prefix)
+                    && name.ends_with(".part.json")
+                    && part_from_sidecar(p).is_file()
+            })
+            .collect(),
+        Err(_) => Vec::new(),
+    };
+    sidecars.sort();
+    sidecars
+}
+
+/// 只用本地缓存安装：先按请求版本筛选，再离线校验与安装，不发起网络请求。
+fn install_from_candidates(app: &AppHandle, version: &str) -> Result<(), AppError> {
+    let dir = {
+        let st = app.state::<AppState>();
+        std::path::PathBuf::from(st.settings.lock_or_recover().data_directory.clone())
+            .join("updates")
+    };
+    let sidecars = collect_install_candidates(&dir, version);
+    if sidecars.is_empty() {
         return Err(AppError::new(
             "update-install",
-            "可用更新版本已变化，请重新下载",
+            t!("更新包尚未下载完成，请重新下载"),
         ));
     }
-    update
-        .install(&bytes)
-        .map_err(|e| AppError::new("update-install", format!("安装更新失败: {e}")))
+    let updater = app
+        .updater_builder()
+        .build()
+        .map_err(|e| AppError::new("update-init", t!("初始化更新器失败: %{err}", err = e)))?;
+    let mut saw_current = false;
+    let mut last_err: Option<AppError> = None;
+    for sidecar in sidecars {
+        let raw_text = std::fs::read_to_string(&sidecar).map_err(|e| {
+            AppError::new(
+                "update-install",
+                t!("读取更新缓存元数据失败: %{err}", err = e),
+            )
+        })?;
+        let raw_json: serde_json::Value = serde_json::from_str(&raw_text).map_err(|e| {
+            AppError::new(
+                "update-install",
+                t!("解析更新缓存元数据失败: %{err}", err = e),
+            )
+        })?;
+        let restored = updater.restore_update(raw_json).map_err(|e| {
+            AppError::new("update-install", t!("恢复更新元数据失败: %{err}", err = e))
+        })?;
+        let Some(update) = restored else {
+            // restore_update 返回 None 表示当前应用版本已不低于该发布。
+            saw_current = true;
+            continue;
+        };
+        if update.version != version {
+            return Err(AppError::new(
+                "update-install",
+                t!("可用更新版本已变化，请重新下载"),
+            ));
+        }
+        let part = part_from_sidecar(&sidecar);
+        let bytes = std::fs::read(&part).map_err(|e| {
+            AppError::new(
+                "update-install",
+                t!("读取已下载更新包失败: %{err}", err = e),
+            )
+        })?;
+        if let Err(e) = update.verify(&bytes) {
+            last_err = Some(AppError::new(
+                "update-install",
+                t!("更新包签名校验失败: %{err}", err = e),
+            ));
+            continue;
+        }
+        update
+            .install(&bytes)
+            .map_err(|e| AppError::new("update-install", t!("安装更新失败: %{err}", err = e)))?;
+        return Ok(());
+    }
+    if let Some(err) = last_err {
+        return Err(err);
+    }
+    if saw_current {
+        return Err(AppError::new(
+            "update-latest",
+            t!("当前版本已是最新，无需安装"),
+        ));
+    }
+    Err(AppError::new(
+        "update-install",
+        t!("找不到可安装的更新包，请重新下载"),
+    ))
+}
+
+/// 从已校验的 `.part` 缓存离线安装；Windows 上会启动安装程序并退出当前进程。
+#[tauri::command]
+pub async fn install_downloaded_update(app: AppHandle, version: String) -> Result<(), AppError> {
+    if UPDATE_DOWNLOADING
+        .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+        .is_err()
+    {
+        return Err(AppError::new("update-busy", t!("更新正在处理中，请稍候")));
+    }
+    let result = install_from_candidates(&app, &version);
+    UPDATE_DOWNLOADING.store(false, Ordering::Release);
+    result
+}
+
+/// 自动检查的纯调度状态：模式切换重置，失败按 60/120/300 秒退避，成功才推进状态。
+#[derive(Debug, Default)]
+struct AutoCheckSchedule {
+    mode: String,
+    login_checked: bool,
+    failures: u32,
+    next_retry_at: Option<Instant>,
+}
+
+impl AutoCheckSchedule {
+    fn decide(
+        &mut self,
+        mode: &str,
+        current_hour: u32,
+        configured_hour: u32,
+        today: &str,
+        last_date: &str,
+        now: Instant,
+    ) -> bool {
+        if self.mode != mode {
+            self.mode = mode.to_string();
+            self.login_checked = false;
+            self.failures = 0;
+            self.next_retry_at = None;
+        }
+        if self.next_retry_at.is_some_and(|retry_at| now < retry_at) {
+            return false;
+        }
+        match mode {
+            "login" => !self.login_checked,
+            "daily" => current_hour >= configured_hour && last_date != today,
+            _ => false,
+        }
+    }
+
+    fn on_success(&mut self) {
+        self.failures = 0;
+        self.next_retry_at = None;
+        if self.mode == "login" {
+            self.login_checked = true;
+        }
+    }
+
+    fn on_failure(&mut self, now: Instant) {
+        self.failures = self.failures.saturating_add(1);
+        let index = (self.failures as usize)
+            .saturating_sub(1)
+            .min(RETRY_BACKOFF_SECS.len() - 1);
+        let delay = Duration::from_secs(RETRY_BACKOFF_SECS[index]);
+        self.next_retry_at = Some(now + delay);
+    }
 }
 
 /// 自动检查调度（在 setup 中启动，不依赖主窗口与 WebView）。
 pub fn start_update_scheduler(app: AppHandle) {
     tauri::async_runtime::spawn(async move {
         tokio::time::sleep(std::time::Duration::from_secs(5)).await;
-        let mut last_mode = String::new();
-        let mut login_checked = false;
+        let mut schedule = AutoCheckSchedule::default();
         loop {
             let (mode, hour, today, last_date) = {
                 let st = app.state::<AppState>();
@@ -545,42 +718,37 @@ pub fn start_update_scheduler(app: AppHandle) {
                     s.update_last_check_date.clone(),
                 )
             };
-            if mode != last_mode {
-                login_checked = false;
-                last_mode = mode.clone();
-            }
-            match mode.as_str() {
-                "login" => {
-                    if !login_checked {
-                        login_checked = true;
-                        run_auto_check(&app, &today).await;
-                    }
+            if schedule.decide(
+                &mode,
+                Local::now().hour(),
+                hour,
+                &today,
+                &last_date,
+                Instant::now(),
+            ) {
+                if run_auto_check(&app).await {
+                    schedule.on_success();
+                    remember_update_attempt(&app, Some(&today), None);
+                } else {
+                    schedule.on_failure(Instant::now());
                 }
-                "daily" => {
-                    let hour_now = Local::now().hour();
-                    if hour_now >= hour && last_date != today {
-                        run_auto_check(&app, &today).await;
-                    }
-                }
-                _ => {}
             }
             tokio::time::sleep(std::time::Duration::from_secs(SCHEDULER_TICK_SECS)).await;
         }
     });
 }
 
-async fn run_auto_check(app: &AppHandle, today: &str) {
-    remember_update_attempt(app, Some(today), None);
-    let result = check_with_methods(app).await;
-    let (update, _method) = match result {
+/// 返回检查是否明确成功（发现更新或已是最新）；失败不写检查日期，由调度器退避重试。
+async fn run_auto_check(app: &AppHandle) -> bool {
+    let (update, _method) = match check_with_methods(app).await {
         Ok(v) => v,
         Err(AppError {
             code: "update-latest",
             ..
-        }) => return,
+        }) => return true,
         Err(e) => {
             log::warn!("自动检查更新失败（静默）: {e}");
-            return;
+            return false;
         }
     };
     let current = app.package_info().version.to_string();
@@ -593,6 +761,7 @@ async fn run_auto_check(app: &AppHandle, today: &str) {
         log::info!("发现可用更新 v{}", update.version);
         crate::update_toast::show_update_available(app, &update.version);
     }
+    true
 }
 
 #[cfg(test)]
@@ -670,5 +839,209 @@ mod tests {
         let a = url::Url::parse("https://github.com/a.exe").unwrap();
         let b = url::Url::parse("https://gh-proxy.com/https://github.com/a.exe").unwrap();
         assert_ne!(url_hash(&a), url_hash(&b));
+    }
+
+    #[test]
+    fn 更新阶段序列化为前端约定的字符串() {
+        assert_eq!(
+            serde_json::to_string(&UpdateStage::Downloading).unwrap(),
+            "\"downloading\""
+        );
+        assert_eq!(
+            serde_json::to_string(&UpdateStage::Ready).unwrap(),
+            "\"ready\""
+        );
+        assert_eq!(
+            serde_json::to_string(&UpdateStage::Error).unwrap(),
+            "\"error\""
+        );
+    }
+
+    #[test]
+    fn 下载进度构造时计算百分比() {
+        let known = DownloadProgress::new(UpdateStage::Downloading, "0.10.0", 50, Some(200), None);
+        assert_eq!(known.percent, 25.0);
+        let unknown = DownloadProgress::new(UpdateStage::Downloading, "0.10.0", 50, None, None);
+        assert_eq!(unknown.percent, 0.0);
+    }
+
+    #[test]
+    fn 侧车路径与解析互为逆操作() {
+        let part = std::path::PathBuf::from("updates/0.10.0-abc.part");
+        let sidecar = sidecar_path(&part);
+        assert_eq!(
+            sidecar,
+            std::path::PathBuf::from("updates/0.10.0-abc.part.json")
+        );
+        assert_eq!(part_from_sidecar(&sidecar), part);
+    }
+
+    #[test]
+    fn 候选扫描只返回版本匹配且成对存在的侧车并排序() {
+        let dir =
+            std::env::temp_dir().join(format!("aut-update-candidates-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        for name in [
+            "0.10.0-zzz.part",
+            "0.10.0-zzz.part.json",
+            "0.10.0-aaa.part",
+            "0.10.0-aaa.part.json",
+            "0.10.0-missing.part.json",
+            "0.10.0-nosidecar.part",
+            "0.11.0-bbb.part",
+            "0.11.0-bbb.part.json",
+        ] {
+            std::fs::write(dir.join(name), b"x").unwrap();
+        }
+        let found: Vec<String> = collect_install_candidates(&dir, "0.10.0")
+            .iter()
+            .map(|p| p.file_name().unwrap().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(found, vec!["0.10.0-aaa.part.json", "0.10.0-zzz.part.json"]);
+        let other: Vec<String> = collect_install_candidates(&dir, "0.11.0")
+            .iter()
+            .map(|p| p.file_name().unwrap().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(other, vec!["0.11.0-bbb.part.json"]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn 自动检查每日仅在到点且今日未查时触发() {
+        let base = Instant::now();
+        let mut schedule = AutoCheckSchedule::default();
+        assert!(!schedule.decide("daily", 7, 8, "2026-12-29", "", base));
+        assert!(schedule.decide("daily", 8, 8, "2026-12-29", "", base));
+        assert!(!schedule.decide("daily", 9, 8, "2026-12-29", "2026-12-29", base));
+    }
+
+    #[test]
+    fn 自动检查失败按六十秒一百二十秒三百秒退避封顶() {
+        let base = Instant::now();
+        let mut schedule = AutoCheckSchedule::default();
+        assert!(schedule.decide("daily", 9, 8, "2026-12-29", "", base));
+        schedule.on_failure(base);
+        assert!(!schedule.decide(
+            "daily",
+            9,
+            8,
+            "2026-12-29",
+            "",
+            base + Duration::from_secs(59)
+        ));
+        assert!(schedule.decide(
+            "daily",
+            9,
+            8,
+            "2026-12-29",
+            "",
+            base + Duration::from_secs(60)
+        ));
+        schedule.on_failure(base + Duration::from_secs(60));
+        assert!(!schedule.decide(
+            "daily",
+            9,
+            8,
+            "2026-12-29",
+            "",
+            base + Duration::from_secs(179)
+        ));
+        assert!(schedule.decide(
+            "daily",
+            9,
+            8,
+            "2026-12-29",
+            "",
+            base + Duration::from_secs(180)
+        ));
+        schedule.on_failure(base + Duration::from_secs(180));
+        assert!(!schedule.decide(
+            "daily",
+            9,
+            8,
+            "2026-12-29",
+            "",
+            base + Duration::from_secs(479)
+        ));
+        assert!(schedule.decide(
+            "daily",
+            9,
+            8,
+            "2026-12-29",
+            "",
+            base + Duration::from_secs(480)
+        ));
+        schedule.on_failure(base + Duration::from_secs(480));
+        assert!(!schedule.decide(
+            "daily",
+            9,
+            8,
+            "2026-12-29",
+            "",
+            base + Duration::from_secs(779)
+        ));
+        assert!(schedule.decide(
+            "daily",
+            9,
+            8,
+            "2026-12-29",
+            "",
+            base + Duration::from_secs(780)
+        ));
+    }
+
+    #[test]
+    fn 自动检查失败不写日期且成功后今日不再重复() {
+        let base = Instant::now();
+        let mut schedule = AutoCheckSchedule::default();
+        assert!(schedule.decide("daily", 9, 8, "2026-12-29", "", base));
+        schedule.on_failure(base);
+        assert!(schedule.decide(
+            "daily",
+            9,
+            8,
+            "2026-12-29",
+            "",
+            base + Duration::from_secs(60)
+        ));
+        schedule.on_success();
+        assert!(!schedule.decide(
+            "daily",
+            9,
+            8,
+            "2026-12-29",
+            "2026-12-29",
+            base + Duration::from_secs(60)
+        ));
+        assert_eq!(schedule.failures, 0);
+        assert!(schedule.next_retry_at.is_none());
+    }
+
+    #[test]
+    fn 自动检查登录模式成功一次后不再重复且模式切换重置() {
+        let base = Instant::now();
+        let mut schedule = AutoCheckSchedule::default();
+        assert!(schedule.decide("login", 0, 8, "2026-12-29", "", base));
+        schedule.on_success();
+        assert!(!schedule.decide("login", 0, 8, "2026-12-29", "", base));
+        assert!(schedule.decide("daily", 9, 8, "2026-12-29", "", base));
+        schedule.on_failure(base);
+        assert!(!schedule.decide(
+            "daily",
+            9,
+            8,
+            "2026-12-29",
+            "",
+            base + Duration::from_secs(1)
+        ));
+        assert!(schedule.decide(
+            "login",
+            0,
+            8,
+            "2026-12-29",
+            "2026-12-29",
+            base + Duration::from_secs(1)
+        ));
     }
 }

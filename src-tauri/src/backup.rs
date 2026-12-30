@@ -2,16 +2,17 @@
 //!
 //! 从 lib.rs 整体搬出（拆分第七步），行为不变。
 use chrono::Local;
+use rust_i18n::t;
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, Manager};
 use tracker_core::models::{
     DailyUsage, ForegroundInterval, StateInterval, TitleInterval, WebInterval,
 };
 
+use crate::AppState;
 use crate::commands::open_path;
 use crate::error::AppError;
 use crate::sync::MutexExt;
-use crate::AppState;
 
 /// 当前备份格式版本；v2 起包含窗口标题与网页区间，旧备份仍可恢复（缺省为空）。
 const BACKUP_VERSION: u32 = 2;
@@ -107,12 +108,12 @@ fn backup_path(data_dir: &str, name: &str) -> Result<std::path::PathBuf, AppErro
         || name.contains(':')
         || !name.to_lowercase().ends_with(".json")
     {
-        return Err(AppError::new("backup-name", "非法备份名"));
+        return Err(AppError::new("backup-name", t!("非法备份名")));
     }
     let dir = backups_dir(data_dir);
     let path = dir.join(name);
     if path.parent() != Some(dir.as_path()) {
-        return Err(AppError::new("backup-name", "非法备份名"));
+        return Err(AppError::new("backup-name", t!("非法备份名")));
     }
     Ok(path)
 }
@@ -135,15 +136,16 @@ fn parse_backup(text: &str) -> Result<BackupFile, AppError> {
     let backup: BackupFile = serde_json::from_str(text).map_err(|e| {
         AppError::new(
             "backup-format",
-            format!("备份文件不是有效的应用备份（{e}）"),
+            t!("备份文件不是有效的应用备份（%{err}）", err = e),
         )
     })?;
     if backup.version > BACKUP_VERSION {
         return Err(AppError::new(
             "backup-version",
-            format!(
-                "备份文件版本 {} 高于当前支持的版本 {}，请升级应用后再恢复",
-                backup.version, BACKUP_VERSION
+            t!(
+                "备份文件版本 %{found} 高于当前支持的版本 %{supported}，请升级应用后再恢复",
+                found = backup.version,
+                supported = BACKUP_VERSION
             ),
         ));
     }
@@ -242,7 +244,7 @@ pub(crate) fn import_backup_json(app: AppHandle) -> Result<String, AppError> {
 /// 只从备份目录里挑最近一份合法备份名，避免把用户放进来的其它 .json 当备份恢复。
 fn select_latest_backup(dir: &std::path::Path) -> Result<(std::path::PathBuf, String), AppError> {
     let mut files: Vec<std::path::PathBuf> = std::fs::read_dir(dir)
-        .map_err(|e| AppError::new("backup-missing", format!("没有可导入的备份: {e}")))?
+        .map_err(|e| AppError::new("backup-missing", t!("没有可导入的备份: %{err}", err = e)))?
         .filter_map(|e| e.ok().map(|e| e.path()))
         .filter(|p| {
             p.file_name()
@@ -253,7 +255,7 @@ fn select_latest_backup(dir: &std::path::Path) -> Result<(std::path::PathBuf, St
     files.sort();
     let path = files
         .pop()
-        .ok_or_else(|| AppError::new("backup-missing", "没有可导入的备份"))?;
+        .ok_or_else(|| AppError::new("backup-missing", t!("没有可导入的备份")))?;
     let label = path
         .file_name()
         .map(|s| s.to_string_lossy().to_string())
@@ -272,11 +274,7 @@ fn is_backup_file_name(name: &str) -> bool {
     stamp.len() == 15
         && stamp.chars().enumerate().all(
             |(i, c)| {
-                if i == 8 {
-                    c == '_'
-                } else {
-                    c.is_ascii_digit()
-                }
+                if i == 8 { c == '_' } else { c.is_ascii_digit() }
             },
         )
 }

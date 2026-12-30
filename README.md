@@ -4,7 +4,7 @@
 
 Windows 桌面端的软件使用时间统计工具。按前台激活时长记录应用与分类的使用情况，提供仪表盘、时间线、日历热力图、对比视图与周报导出。核心统计在 `crates/tracker-core`（Rust），桌面壳为 Tauri 2，界面为 Svelte 5，数据只落在本机 SQLite 文件，不依赖账号或云端。
 
-当前版本 `v0.9.0`（2026-12-27）。它不是员工监控、上网行为审计或键盘记录工具，也没有 macOS / Linux 发布包。
+当前版本 `v1.0.0`（2026-12-30）。它不是员工监控、上网行为审计或键盘记录工具，也没有 macOS / Linux 发布包。
 
 [功能](#功能) · [截图](#截图) · [安装](#安装) · [快速开始](#快速开始) · [配置](#配置) · [浏览器扩展](#浏览器扩展可选) · [本地 HTTP API](#本地-http-api) · [数据存储与维护](#数据存储与维护) · [兼容性](#兼容性) · [隐私说明](#隐私说明) · [自动更新](#自动更新) · [项目结构](#项目结构) · [贡献与许可](#贡献与许可) · [已知限制](#已知限制)
 
@@ -40,7 +40,7 @@ Windows 桌面端的软件使用时间统计工具。按前台激活时长记录
 
 ## 截图
 
-截图取自 v0.6.6 运行中的真实窗口，通过窗口句柄直接抓取，非效果图。主窗口各页取 2026-11-15，这是历史上应用、标题与网页条目最完整的一天；悬浮窗与对比视图为实时状态。v0.7.0、v0.8.0 与 v0.9.0 未重拍截图，界面结构与外观与这组图一致；v0.8.0 在设置页新增「备份保留份数」，v0.9.0 新增「备份剔除标题与网页明细」复选框并在主窗口启动后增加更新提示浮层。
+截图取自 v0.6.6 运行中的真实窗口，通过窗口句柄直接抓取，非效果图。主窗口各页取 2026-11-15，这是历史上应用、标题与网页条目最完整的一天；悬浮窗与对比视图为实时状态。v0.7.0、v0.8.0、v0.9.0 与 v1.0.0 未重拍截图，界面结构与外观与这组图一致；v0.8.0 在设置页新增「备份保留份数」，v0.9.0 新增「备份剔除标题与网页明细」复选框并在主窗口启动后增加更新提示浮层。
 
 <img src="docs/assets/dashboard.png" width="430" alt="仪表盘：汇总卡、应用排行、分类占比与每日趋势">
 <img src="docs/assets/timeline.png" width="430" alt="时间线：24 小时色带、状态区间与 Top 网页">
@@ -53,7 +53,7 @@ Windows 桌面端的软件使用时间统计工具。按前台激活时长记录
 
 ## 安装
 
-1. 打开 [GitHub Releases](https://github.com/StarAsh042/AppUsageTracker/releases)，在 `v0.9.0` 中下载 `AppUsageTracker_0.9.0_x64-setup.exe`（NSIS 安装包）。
+1. 打开 [GitHub Releases](https://github.com/StarAsh042/AppUsageTracker/releases)，在 `v1.0.0` 中下载 `AppUsageTracker_1.0.0_x64-setup.exe`（NSIS 安装包）。
 2. 运行安装向导，完成后从开始菜单启动。
 
 环境要求为 Windows 10 / 11 x86_64 与 WebView2 Runtime（Windows 11 及装有 Edge 的 Windows 10 通常已具备）。
@@ -66,7 +66,7 @@ Windows 桌面端的软件使用时间统计工具。按前台激活时长记录
 curl -s http://127.0.0.1:59598/api/version
 ```
 
-预期返回包含 `0.9.0` 的 JSON。安装包未做 Windows Authenticode 签名，发布流水线只生成 Tauri 更新器使用的 `.sig` 签名，首次运行可能触发 SmartScreen 提示（【推测】，未在真机验证）。
+预期返回包含 `1.0.0` 的 JSON。安装包未做 Windows Authenticode 签名，发布流水线只生成 Tauri 更新器使用的 `.sig` 签名，首次运行可能触发 SmartScreen 提示（【推测】，未在真机验证）。
 
 ## 快速开始
 
@@ -85,7 +85,7 @@ npm run tauri dev
 npm run check                               # svelte-check 类型检查
 npm run lint                                # eslint 静态检查
 npm run format:check                        # prettier 格式检查
-npm test                                    # vitest：59 个前端用例（含组件用例）
+npm test                                    # vitest：53 个前端用例（含组件用例）
 npm run build                               # 仅构建前端产物到 dist/
 cargo test -p tracker-core                  # 聚合状态机单元测试
 cargo fmt --all --check                     # 与 CI 一致的格式检查
@@ -93,7 +93,7 @@ cargo clippy --all-targets -- -D warnings   # 与 CI 一致的 lint
 npm run tauri build                         # 生产构建（NSIS 安装包 + 独立 exe）
 ```
 
-构建产物为 `target/release/app-usage-tracker.exe` 与 `target/release/bundle/nsis/*_0.9.0_x64-setup.exe`。
+构建产物为 `target/release/app-usage-tracker.exe` 与 `target/release/bundle/nsis/*_1.0.0_x64-setup.exe`。
 
 ## 配置
 
@@ -189,7 +189,7 @@ curl -s "http://127.0.0.1:59598/api/dashboard?from=2026-11-01&to=2026-11-07"
 
 | 项目          | 状态                                                                                                                                           |
 | ------------- | ---------------------------------------------------------------------------------------------------------------------------------------------- |
-| 支持操作系统  | Windows 10 / 11，x86_64（v0.9.0 发布包由 Windows 构建任务产出）                                                                                |
+| 支持操作系统  | Windows 10 / 11，x86_64（v1.0.0 发布包由 Windows 构建任务产出）                                                                                |
 | 安装包格式    | NSIS `.exe` 安装包；另提供独立 exe `app-usage-tracker.exe`                                                                                     |
 | 系统要求      | WebView2 Runtime；Windows 11 与装有 Edge 的 Windows 10 通常已具备                                                                              |
 | 签名          | 更新包使用 minisign / ed25519 校验（`latest.json` 含 `.sig`）；安装包未做 Authenticode 签名                                                    |
@@ -213,9 +213,10 @@ CI 编译通过不等于平台验收。
 
 - 内置 `tauri-plugin-updater`，签名校验使用内置 minisign / ed25519 公钥。
 - 白名单仅两条实测可用端点：官方 `latest.json` 与 `gh-proxy.com` 的 `latest-mirror.json`；按上次可用方式优先、失败才切换，成功端点写入 `update_last_working_method`。直连与系统代理都可用。
-- 自动检查在 Rust 侧调度、不依赖主窗口或 WebView：`login`（默认，启动约 5 秒后一次）、`daily`（到 `update_daily_hour` 且当天未检查时一次，日期记在 `update_last_check_date`）、`off`（关闭）。检查失败静默不打扰用户。
-- 发现新版本时通过系统右下角 Toast 提示「升级 / 忽略」并提供下载进度条，无需打开主界面；忽略的版本号写入 `ignored_update_version`，只有更高版本才再次提示。
-- 手动「检查更新」仍可使用；自动更新不提供自动降级，回退需手动下载旧版安装包覆盖安装，数据目录与 `usage.db` 保持不变（【未验证】）。
+- 自动检查在 Rust 侧调度、不依赖主窗口或 WebView：`login`（默认，启动约 5 秒后一次）、`daily`（到 `update_daily_hour` 且当天未检查时一次）、`off`（关闭）。检查失败按 60 / 120 / 300 秒退避补检，仅在成功后写入 `update_last_check_date`；失败静默不打扰用户。
+- 发现新版本时通过 Windows 原生 Toast 提示「升级 / 忽略」并提供下载进度条，无需打开主界面；忽略的版本号写入 `ignored_update_version`，只有更高版本才再次提示。
+- 下载支持断点续传（最多重试 4 次），缓存在数据目录的 `updates/` 下（`.part` 与 `.part.json` 侧车）；验签通过后可离线安装，下载完成时提供「自动安装」按钮。
+- 手动「检查更新」与自动更新共用下载、验签与安装管线；自动更新不提供自动降级，回退需手动下载旧版安装包覆盖安装，数据目录与 `usage.db` 保持不变（【未验证】）。
 
 ## 项目结构
 
@@ -288,8 +289,8 @@ CI 编译通过不等于平台验收。
 
 ## 已知限制
 
-- 单人维护。版本事实源为 `src-tauri/tauri.conf.json`、`package.json`、`src-tauri/Cargo.toml` 与 `crates/tracker-core/Cargo.toml`，均为 `0.9.0`。
+- 单人维护。版本事实源为 `src-tauri/tauri.conf.json`、`package.json`、`src-tauri/Cargo.toml` 与 `crates/tracker-core/Cargo.toml`，均为 `1.0.0`。
 - 与 `0.3.0` 的破坏性重写不提供旧 C# 版数据迁移；[CHANGELOG.md](CHANGELOG.md) 的 `0.1.0` / `0.2.0` 属于旧版历史，没有 Git tag 与 Release，因此没有 compare 链接。
 - 扩展「智能安装」写的是浏览器外部扩展注册表项，需要重启浏览器才加载，且仅在 Windows 上有效；其他平台返回「当前平台不支持自动注册扩展」。
-- 扩展上报间隔、更新回滚与未签名安装包的 SmartScreen 表现仍为【未验证】或【推测】。
+- 扩展上报间隔、原生 Toast 按钮真机交互、真实签名安装包的离线安装、更新回滚与未签名安装包的 SmartScreen 表现仍为【未验证】或【推测】。
 - 本文的命令、版本与默认值均取自仓库内文件，未做外部联网核实，也未逐条在新机器上运行。

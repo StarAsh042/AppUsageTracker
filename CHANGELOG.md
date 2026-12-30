@@ -10,6 +10,32 @@
 
 （暂无未发布变更）
 
+## [1.0.0] - 2026-12-30
+
+### Added
+
+- **后台自动检查更新：** 更新检查改由 Rust 后端调度，不依赖主窗口或 WebView；`update_check_mode` 支持 `login`（启动约 5 秒后检查一次）、`daily`（到 `update_daily_hour` 且当天未检查时检查一次）与 `off`；检查失败静默不打扰用户。
+- **Windows 原生更新提示：** 系统右下角原生 Toast 提供「升级」「忽略」「自动安装」与下载进度条，无需打开主界面；忽略的版本写入 `ignored_update_version`，只有更高版本才再次提示。
+- **断点续传与离线安装：** 更新包按 `Range` 续传，最多重试 4 次；下载缓存为数据目录 `updates/` 下的 `.part` 与 `.part.json` 侧车，验签通过后可直接离线安装，不再强制联网复查。
+
+### Changed
+
+- **更新管线统一：** 删除旧的 `install_update` 与 `download_and_install` 路径，设置页手动检查与自动更新统一调用 `start_update_download` / `install_downloaded_update` 并监听 `update://progress`。
+- **发布包体积：** release 构建改用 `opt-level = "z"`，实测独立 exe 从 18,894,336 字节降至 12,701,696 字节（-32.78%），NSIS 安装包从 5,303,405 字节降至 3,874,391 字节（-26.95%）。
+
+### Fixed
+
+- **自动检查失败补检：** 检查失败后按 60 / 120 / 300 秒退避重试，仅在检查成功后写入 `update_last_check_date`；切换模式会重置调度状态。
+- **英文界面：** 修复英文日历因星期表头重复 key 无法进入的问题，补齐 47 条英文译文并清理重复词条，后端固定中文错误也改用 `t!`。
+- **窗口恢复：** 恢复窗口位置与尺寸时按显示器工作区夹紧宽高并平移，避免下缘超出屏幕或被任务栏遮挡。
+- **设置保存：** 写盘失败现在会返回前端并显示错误，e2e 在保存后校验 `settings.json` 实际落盘；`start_with_windows` 未变化时不再重写 HKCU Run 注册表项。
+- **依赖安全：** 用精准 npm `overrides` 修复 e2e 依赖链安全告警；升级 `zbus` / `zvariant` 修复 RUSTSEC-2026-0740 与 RUSTSEC-2026-0741。
+
+### Internal
+
+- **语言与告警清理：** 两个 crate 迁移到 Rust 2024 edition 并清理相关 clippy 告警；11 个 Svelte 组件迁移 `class:`、`{@const}`、`use:` 弃用写法，`svelte-check` 从 30 条警告清零。
+- **测试与 CI：** 补更新管线、调度退避、窗口几何夹紧、设置写盘失败、英文界面与 i18n 用例；`tracker-core` 50、`app-usage-tracker` 77、vitest 53。CI 的 `upload-artifact` 统一到 v7。
+
 ## [0.9.0] - 2026-12-27
 
 ### Added
@@ -309,7 +335,8 @@
 - **settings:** 首次实现设置窗口、开机自启与久坐提醒。
 - **packaging:** 以 MIT 许可证开源发布首个版本。
 
-[Unreleased]: https://github.com/StarAsh042/AppUsageTracker/compare/v0.9.0...HEAD
+[Unreleased]: https://github.com/StarAsh042/AppUsageTracker/compare/v1.0.0...HEAD
+[1.0.0]: https://github.com/StarAsh042/AppUsageTracker/compare/v0.9.0...v1.0.0
 [0.9.0]: https://github.com/StarAsh042/AppUsageTracker/compare/v0.8.0...v0.9.0
 [0.8.0]: https://github.com/StarAsh042/AppUsageTracker/compare/v0.7.0...v0.8.0
 [0.7.0]: https://github.com/StarAsh042/AppUsageTracker/compare/v0.6.6...v0.7.0

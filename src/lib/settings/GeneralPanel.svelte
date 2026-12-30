@@ -36,7 +36,7 @@
   <h3>{t('界面语言')}</h3>
   <div class="lang-switch">
     <button
-      class:on={settings.language !== 'en'}
+      class={{ on: settings.language !== 'en' }}
       onclick={() => {
         settings.language = 'zh-CN';
         onsave();
@@ -45,7 +45,7 @@
       中文
     </button>
     <button
-      class:on={settings.language === 'en'}
+      class={{ on: settings.language === 'en' }}
       onclick={() => {
         settings.language = 'en';
         onsave();

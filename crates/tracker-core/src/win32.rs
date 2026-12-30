@@ -3,16 +3,16 @@
 
 #[cfg(windows)]
 mod imp {
-    use windows::core::PWSTR;
     use windows::Win32::System::SystemInformation::GetTickCount64;
     use windows::Win32::System::Threading::{
-        OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32,
-        PROCESS_QUERY_LIMITED_INFORMATION,
+        OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
+        QueryFullProcessImageNameW,
     };
     use windows::Win32::UI::Input::KeyboardAndMouse::{GetLastInputInfo, LASTINPUTINFO};
     use windows::Win32::UI::WindowsAndMessaging::{
         GetForegroundWindow, GetWindowTextW, GetWindowThreadProcessId,
     };
+    use windows::core::PWSTR;
 
     pub fn get_foreground_pid() -> Option<u32> {
         unsafe {
@@ -22,11 +22,7 @@ mod imp {
             }
             let mut pid: u32 = 0;
             GetWindowThreadProcessId(hwnd, Some(&mut pid));
-            if pid == 0 {
-                None
-            } else {
-                Some(pid)
-            }
+            if pid == 0 { None } else { Some(pid) }
         }
     }
 
@@ -91,7 +87,7 @@ mod imp {
     pub fn is_input_desktop_available() -> bool {
         unsafe {
             use windows::Win32::System::StationsAndDesktops::{
-                CloseDesktop, OpenInputDesktop, DESKTOP_CONTROL_FLAGS, DESKTOP_READOBJECTS,
+                CloseDesktop, DESKTOP_CONTROL_FLAGS, DESKTOP_READOBJECTS, OpenInputDesktop,
             };
             let desktop = OpenInputDesktop(DESKTOP_CONTROL_FLAGS(0), false, DESKTOP_READOBJECTS);
             let ok = desktop.is_ok();

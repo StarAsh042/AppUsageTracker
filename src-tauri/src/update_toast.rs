@@ -1,10 +1,10 @@
 // 系统右下角原生 Toast：发现更新（升级 / 忽略）、下载进度条与下载完成（自动安装）。
 // 不依赖主窗口或 WebView，开机自启（--autostart）时同样可见。
 
-#[cfg(windows)]
-use std::sync::atomic::{AtomicU64, Ordering};
 #[cfg(not(windows))]
 use std::sync::Mutex;
+#[cfg(windows)]
+use std::sync::atomic::{AtomicU64, Ordering};
 #[cfg(windows)]
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -92,6 +92,7 @@ fn handle_update_action(app: &AppHandle, action: &str) {
 #[cfg(windows)]
 mod platform {
     use super::*;
+    use crate::update::UpdateStage;
     use tauri_winrt_notification::{Duration, Progress, Toast};
 
     fn app_id(app: &AppHandle) -> String {
@@ -172,7 +173,7 @@ mod platform {
     }
 
     pub fn show_update_progress(app: &AppHandle, p: &DownloadProgress) {
-        if p.stage != "downloading" {
+        if p.stage != UpdateStage::Downloading {
             return;
         }
         let now = now_ms();
@@ -312,6 +313,7 @@ fn remember_version(version: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::update::UpdateStage;
 
     #[test]
     fn 按钮动作只接受白名单且保留版本号() {
@@ -333,14 +335,13 @@ mod tests {
 
     #[test]
     fn 进度文案包含百分比与下载量() {
-        let p = DownloadProgress {
-            stage: "downloading",
-            version: "0.10.0".into(),
-            downloaded: 1024 * 1024,
-            total: Some(4 * 1024 * 1024),
-            percent: 25.0,
-            message: None,
-        };
+        let p = DownloadProgress::new(
+            UpdateStage::Downloading,
+            "0.10.0",
+            1024 * 1024,
+            Some(4 * 1024 * 1024),
+            None,
+        );
         assert_eq!(format_progress_text(&p), "25% · 1.0 MB / 4.0 MB");
     }
 }

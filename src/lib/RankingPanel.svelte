@@ -32,11 +32,9 @@
     };
     node.addEventListener('pointerenter', move);
     node.addEventListener('pointerleave', stop);
-    return {
-      destroy() {
-        node.removeEventListener('pointerenter', move);
-        node.removeEventListener('pointerleave', stop);
-      },
+    return () => {
+      node.removeEventListener('pointerenter', move);
+      node.removeEventListener('pointerleave', stop);
     };
   }
 </script>
@@ -60,7 +58,7 @@
         title={a.exe_path}
       >
         <span class="col-rank">{i + 1}</span>
-        <span class="col-name" use:hoverMarquee>
+        <span class="col-name" {@attach hoverMarquee}>
           {#if a.icon_data_url}<img class="app-icon" src={a.icon_data_url} alt="" />{/if}
           <span class="name-wrap"><span class="name-inner">{nameOf(a)}</span></span>
         </span>

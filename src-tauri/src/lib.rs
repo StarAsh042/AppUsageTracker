@@ -1,3 +1,6 @@
+// Rust 2024 迁移阶段保持原有嵌套 if 写法，不引入 let chains。
+#![allow(clippy::collapsible_if)]
+
 mod api_server;
 mod app_meta;
 mod apps;
@@ -25,8 +28,8 @@ rust_i18n::i18n!("locales", fallback = "zh-CN");
 use std::collections::HashSet;
 use std::io::{Read, Write};
 use std::net::{TcpStream, ToSocketAddrs};
-use std::sync::atomic::{AtomicBool, AtomicU64};
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, AtomicU64};
 use std::time::Duration;
 
 use chrono::Local;
@@ -65,7 +68,7 @@ fn probe_api(enabled: bool, port: u16) -> ApiProbe {
                 return ApiProbe {
                     http_status: None,
                     ok: false,
-                }
+                };
             }
         },
         Err(e) => {
@@ -255,7 +258,6 @@ pub fn run() {
             settings::exclude_app,
             settings::set_app_display_name,
             update::check_update,
-            update::install_update,
             update::start_update_download,
             update::install_downloaded_update,
             reports::get_top_titles,
@@ -300,7 +302,10 @@ pub fn run() {
                                 dest.display()
                             );
                             let rebuilt = SqliteStore::open(&db_path).map_err(|e| {
-                                AppError::new("db", format!("重建数据库失败，已保留损坏文件: {e}"))
+                                AppError::new(
+                                    "db",
+                                    t!("重建数据库失败，已保留损坏文件: %{err}", err = e),
+                                )
                             })?;
                             let _ = app
                                 .handle()
@@ -317,7 +322,11 @@ pub fn run() {
                         Err(e) => {
                             return Err(AppError::new(
                                 "db",
-                                format!("打开数据库失败，且无法改名留档 {db_path}: {e}"),
+                                t!(
+                                    "打开数据库失败，且无法改名留档 %{path}: %{err}",
+                                    path = db_path.as_str(),
+                                    err = e
+                                ),
                             )
                             .into());
                         }
@@ -403,8 +412,7 @@ pub fn run() {
 
             let show_widget = {
                 let st = handle.state::<AppState>();
-                let v = st.settings.lock_or_recover().show_floating_widget;
-                v
+                st.settings.lock_or_recover().show_floating_widget
             };
             if show_widget {
                 windows::create_widget_window(&handle)?;
@@ -528,7 +536,7 @@ pub fn run() {
                         }
                     }
                 }
-                settings::save_settings_file(app);
+                let _ = settings::save_settings_file(app);
             }
         });
 }
