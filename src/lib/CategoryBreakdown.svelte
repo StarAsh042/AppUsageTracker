@@ -60,8 +60,8 @@
 {/if}
 <div class="cats">
   {#each tree as c (c.name)}
-    <div class="cat-row" class:child={c.depth > 0}>
-      <span class="cat-name" class:dim={c.depth > 0}>
+    <div class={['cat-row', { child: c.depth > 0 }]}>
+      <span class={['cat-name', { dim: c.depth > 0 }]}>
         {c.depth > 0 ? '└ ' : ''}{categoryLabel(c.name, $lang)}
       </span>
       <span class="cat-bar"><span class="fill" style="width:{c.percent}%"></span></span>

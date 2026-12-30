@@ -161,7 +161,7 @@
   {#if scanned && scanned.length}
     <div class="scan-list">
       {#each scanned as a (a.app_key)}
-        <div class="scan-row" class:uncat={a.category === UNCATEGORIZED}>
+        <div class={['scan-row', { uncat: a.category === UNCATEGORIZED }]}>
           <span class="scan-name" title={a.app_key}>
             {a.display_name} <span class="scan-src">{a.source}</span>
           </span>

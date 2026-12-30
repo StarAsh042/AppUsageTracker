@@ -229,8 +229,8 @@
           ></div>
         {/each}
         {#each hourTicks as t (t)}
-          {@const hh = Math.floor(t / 3600)}
-          {@const mm = Math.round((t - hh * 3600) / 60)}
+          {const hh = $derived(Math.floor(t / 3600))}
+          {const mm = $derived(Math.round((t - hh * 3600) / 60))}
           <span class="tick" style="left:{((t - view[0]) / (view[1] - view[0])) * 100}%">
             {mm === 0 ? `${hh}:00` : `${hh}:${String(mm).padStart(2, '0')}`}
           </span>
