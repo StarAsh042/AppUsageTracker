@@ -69,7 +69,7 @@
   {#if extResults.length}
     <div class="ext-results">
       {#each extResults as r (r.browser)}
-        <div class="ext-result" class:ok={r.ok}>
+        <div class={['ext-result', { ok: r.ok }]}>
           <span class="ext-badge">{r.ok ? '✓' : '·'}</span>
           <span class="ext-name">{r.name}</span>
           <span class="ext-msg">{extResultText(r)}</span>

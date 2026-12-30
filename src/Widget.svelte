@@ -150,13 +150,17 @@
      svelte-ignore a11y_no_noninteractive_element_interactions -->
 <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
 <div
-  class="widget"
+  class={[
+    'widget',
+    {
+      compact: prefs?.compact === true,
+      collapsed,
+      'h-edge': edge === 'top' || edge === 'bottom',
+      'v-edge': edge === 'left' || edge === 'right',
+    },
+  ]}
   role="application"
   aria-label={t('软件使用时间统计')}
-  class:compact={prefs?.compact === true}
-  class:collapsed
-  class:h-edge={edge === 'top' || edge === 'bottom'}
-  class:v-edge={edge === 'left' || edge === 'right'}
   style="--ac:{accent}; --wa:{bgAlpha}"
   onmousedown={onDown}
   onmousemove={onMove}
