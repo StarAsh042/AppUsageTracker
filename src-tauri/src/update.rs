@@ -60,6 +60,39 @@ pub fn manifest_url(method: UpdateMethod) -> url::Url {
     url::Url::parse(raw).expect("valid whitelisted manifest url")
 }
 
+/// 解析仅用于本地调试的更新清单覆盖值；只允许回环 http/https 地址。
+#[cfg(debug_assertions)]
+fn parse_test_manifest_url(raw: &str) -> Result<Option<url::Url>, AppError> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Ok(None);
+    }
+    let url = url::Url::parse(trimmed)
+        .map_err(|e| AppError::new("update-test", t!("测试更新清单地址无效: %{err}", err = e)))?;
+    let host_ok = match url.host() {
+        Some(url::Host::Domain(d)) => d.eq_ignore_ascii_case("localhost"),
+        Some(url::Host::Ipv4(ip)) => ip.is_loopback(),
+        Some(url::Host::Ipv6(ip)) => ip.is_loopback(),
+        _ => false,
+    };
+    if !matches!(url.scheme(), "http" | "https") || !host_ok {
+        return Err(AppError::new(
+            "update-test",
+            t!("测试更新清单仅允许回环 http/https 地址"),
+        ));
+    }
+    Ok(Some(url))
+}
+
+#[cfg(debug_assertions)]
+fn test_manifest_url() -> Result<Option<url::Url>, AppError> {
+    match std::env::var("APP_USAGE_UPDATE_TEST_MANIFEST") {
+        Ok(raw) => parse_test_manifest_url(&raw),
+        Err(std::env::VarError::NotPresent) => Ok(None),
+        Err(e) => Err(AppError::new("update-test", e.to_string())),
+    }
+}
+
 /// 将安装包 URL 映射到所选端点，仅允许 https 且防止重复加镜像前缀。
 pub fn rewrite_asset_url(original: &url::Url, method: UpdateMethod) -> Result<url::Url, AppError> {
     let raw = original.as_str();
@@ -111,6 +144,30 @@ pub struct UpdateInfo {
 
 /// 依次尝试白名单端点，返回首个成功的 Update 与对应端点。
 async fn check_with_methods(app: &AppHandle) -> Result<(Update, UpdateMethod), AppError> {
+    #[cfg(debug_assertions)]
+    if let Some(endpoint) = test_manifest_url()? {
+        log::warn!("更新测试入口启用，仅请求本地清单: {endpoint}");
+        let builder = app
+            .updater_builder()
+            .endpoints(vec![endpoint])
+            .map_err(|e| AppError::new("update-test", t!("端点配置失败: %{err}", err = e)))?;
+        let check = builder
+            .build()
+            .map_err(|e| AppError::new("update-test", t!("初始化更新器失败: %{err}", err = e)))?
+            .check()
+            .await;
+        return match check {
+            Ok(Some(update)) => Ok((update, UpdateMethod::Official)),
+            Ok(None) => Err(AppError::new("update-latest", t!("当前已是最新版本"))),
+            Err(e) => {
+                log::warn!("更新测试清单检查失败: {e}");
+                Err(AppError::new(
+                    "update-test",
+                    t!("测试更新清单检查失败: %{err}", err = e.to_string()),
+                ))
+            }
+        };
+    }
     let last_working = {
         let st = app.state::<AppState>();
         let s = st.settings.lock_or_recover();
@@ -1043,5 +1100,29 @@ mod tests {
             "2026-12-29",
             base + Duration::from_secs(1)
         ));
+    }
+
+    #[cfg(debug_assertions)]
+    #[test]
+    fn 测试清单入口仅接受回环地址() {
+        let http = parse_test_manifest_url("http://127.0.0.1:8765/latest.json")
+            .unwrap()
+            .unwrap();
+        assert_eq!(http.as_str(), "http://127.0.0.1:8765/latest.json");
+        assert!(parse_test_manifest_url("   ").unwrap().is_none());
+        assert!(
+            parse_test_manifest_url("https://localhost:8443/latest.json")
+                .unwrap()
+                .is_some()
+        );
+        assert!(
+            parse_test_manifest_url("http://[::1]:8765/latest.json")
+                .unwrap()
+                .is_some()
+        );
+        assert!(parse_test_manifest_url("https://example.com/latest.json").is_err());
+        assert!(parse_test_manifest_url("http://192.168.1.10/latest.json").is_err());
+        assert!(parse_test_manifest_url("ftp://127.0.0.1/latest.json").is_err());
+        assert!(parse_test_manifest_url("not a url").is_err());
     }
 }
