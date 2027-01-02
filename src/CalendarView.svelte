@@ -1,5 +1,6 @@
 <script lang="ts">
   import { api, fmtDuration, localDateKey } from './lib/api';
+  import ChoiceGroup from './lib/ChoiceGroup.svelte';
   import { lang, translate } from './lib/i18n';
 
   let { onPick = () => {} }: { onPick?: (date: string) => void } = $props();
@@ -14,6 +15,10 @@
   let loadSeq = 0;
 
   const t = $derived((s: string, params?: Record<string, string | number>) => translate($lang, s, params));
+  const modeOptions = $derived.by((): { value: 'month' | 'year'; label: string }[] => [
+    { value: 'month', label: t('月') },
+    { value: 'year', label: t('年') },
+  ]);
 
   const WEEK_CN = $derived(
     $lang === 'en' ? ['M', 'T', 'W', 'T', 'F', 'S', 'S'] : ['一', '二', '三', '四', '五', '六', '日'],
@@ -146,24 +151,7 @@
 
 <div class="cal">
   <div class="toolbar">
-    <div class="mode-switch">
-      <button
-        class={{ on: mode === 'month' }}
-        onclick={() => {
-          mode = 'month';
-        }}
-      >
-        {t('月')}
-      </button>
-      <button
-        class={{ on: mode === 'year' }}
-        onclick={() => {
-          mode = 'year';
-        }}
-      >
-        {t('年')}
-      </button>
-    </div>
+    <ChoiceGroup label={t('日历视图')} value={mode} options={modeOptions} onchange={(v) => (mode = v)} />
     {#if mode === 'month'}
       <button class="nav" onclick={() => shiftMonth(-1)}>◀</button>
       <span class="month">
@@ -282,28 +270,6 @@
     display: flex;
     align-items: center;
     gap: 12px;
-  }
-
-  .mode-switch {
-    display: inline-flex;
-    gap: 4px;
-    margin-right: 6px;
-  }
-
-  .mode-switch button {
-    background: var(--card);
-    border: 1px solid var(--border);
-    color: var(--text-dim);
-    border-radius: 7px;
-    padding: 6px 14px;
-    font-size: 12px;
-    cursor: pointer;
-  }
-
-  .mode-switch button.on {
-    background: var(--accent);
-    border-color: var(--accent);
-    color: #fff;
   }
 
   .nav {

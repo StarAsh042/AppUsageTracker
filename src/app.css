@@ -10,6 +10,12 @@
   --ok: #3ecf8e;
   --warn: #f5a623;
   --danger: #ff5f5f;
+  /* 页内互斥切换器的选中态，比导航的实心 accent 低一档 */
+  --choice-selected-bg: #23314d;
+  --choice-selected-border: #6ea2ff;
+  --choice-selected-text: #f2f6ff;
+  --choice-selected-mark: #8fb8ff;
+  --choice-focus-ring: #8fb8ff;
 }
 
 /* 浅色主题（settings.json 的 theme 为 light 时由 App.svelte 挂上这个类） */
@@ -30,6 +36,11 @@
   --border: #d3d7e0;
   --text: #1c1f26;
   --text-dim: #626879;
+  --choice-selected-bg: #e3edff;
+  --choice-selected-border: #2f6bd8;
+  --choice-selected-text: #172033;
+  --choice-selected-mark: #2458b8;
+  --choice-focus-ring: #2458b8;
 }
 
 * {

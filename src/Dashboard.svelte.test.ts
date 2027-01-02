@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/svelte';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/svelte';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { DashboardData } from './lib/api';
 import Dashboard from './Dashboard.svelte';
@@ -86,6 +86,14 @@ function day(total: number, appName: string): DashboardData {
   };
 }
 
+const trendDay: DashboardData = {
+  ...day(3600, 'Code'),
+  trend: [
+    { date: '2025-03-02', seconds: 1800, score: 50 },
+    { date: '2025-03-03', seconds: 3600, score: 80 },
+  ],
+};
+
 const emptyDay: DashboardData = {
   from: '2025-03-03',
   to: '2025-03-03',
@@ -158,5 +166,62 @@ describe('Dashboard', () => {
     await new Promise((r) => setTimeout(r, 20));
     expect(screen.getAllByText('2小时0分').length).toBeGreaterThan(0);
     expect(screen.queryByText('Stale')).toBeNull();
+  });
+
+  it('日期快捷项互斥选中，手动改日期后全部取消', async () => {
+    m.getDashboard.mockResolvedValue(day(3600, 'Code'));
+    const { container } = render(Dashboard);
+    await screen.findAllByText('1小时0分');
+
+    const group = screen.getByRole('group', { name: '时间范围' });
+    const pressedOf = (name: string) => within(group).getByRole('button', { name }).getAttribute('aria-pressed');
+    const all = () => ['今天', '昨天', '本周', '本月'].map(pressedOf);
+    expect(all()).toEqual(['true', 'false', 'false', 'false']);
+
+    await fireEvent.click(within(group).getByRole('button', { name: '本周' }));
+    expect(all()).toEqual(['false', 'false', 'true', 'false']);
+
+    const fromInput = container.querySelector<HTMLInputElement>('input[type="date"]');
+    if (!fromInput) throw new Error('缺少起始日期输入框');
+    await fireEvent.input(fromInput, { target: { value: '2025-03-05' } });
+    expect(all()).toEqual(['false', 'false', 'false', 'false']);
+  });
+
+  it('周一多个预设端点相同时仍按点击的预设高亮', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date(2026, 10, 16, 10, 0, 0)); // 2026-11-16 是周一。
+    try {
+      m.getDashboard.mockResolvedValue(day(3600, 'Code'));
+      const { container } = render(Dashboard);
+      await screen.findAllByText('1小时0分');
+
+      const group = screen.getByRole('group', { name: '时间范围' });
+      const pressedOf = (name: string) => within(group).getByRole('button', { name }).getAttribute('aria-pressed');
+      const dates = [...container.querySelectorAll<HTMLInputElement>('input[type="date"]')].map((i) => i.value);
+      expect(dates).toEqual(['2026-11-16', '2026-11-16']);
+      expect(pressedOf('今天')).toBe('true');
+      expect(pressedOf('本周')).toBe('false');
+
+      await fireEvent.click(within(group).getByRole('button', { name: '本周' }));
+      expect(pressedOf('今天')).toBe('false');
+      expect(pressedOf('本周')).toBe('true');
+      expect([...container.querySelectorAll<HTMLInputElement>('input[type="date"]')].map((i) => i.value)).toEqual([
+        '2026-11-16',
+        '2026-11-16',
+      ]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('时长与效率切换只有一个选中', async () => {
+    m.getDashboard.mockResolvedValue(trendDay);
+    render(Dashboard);
+    const group = await screen.findByRole('group', { name: '趋势指标' });
+    const pressedOf = (name: string) => within(group).getByRole('button', { name }).getAttribute('aria-pressed');
+    expect([pressedOf('时长'), pressedOf('效率')]).toEqual(['true', 'false']);
+
+    await fireEvent.click(within(group).getByRole('button', { name: '效率' }));
+    expect([pressedOf('时长'), pressedOf('效率')]).toEqual(['false', 'true']);
   });
 });

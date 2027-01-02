@@ -113,11 +113,41 @@
     </div>
     <nav>
       <button class={{ active: widgetVisible }} onclick={toggleWidget}>{t('悬浮窗')}</button>
-      <button class={{ active: view === 'dashboard' }} onclick={() => (view = 'dashboard')}>{t('仪表盘')}</button>
-      <button class={{ active: view === 'timeline' }} onclick={() => (view = 'timeline')}>{t('时间线')}</button>
-      <button class={{ active: view === 'calendar' }} onclick={() => (view = 'calendar')}>{t('日历')}</button>
-      <button class={{ active: view === 'compare' }} onclick={() => (view = 'compare')}>{t('对比')}</button>
-      <button class={{ active: view === 'settings' }} onclick={() => (view = 'settings')}>{t('设置')}</button>
+      <button
+        class={{ active: view === 'dashboard' }}
+        aria-current={view === 'dashboard' ? 'page' : undefined}
+        onclick={() => (view = 'dashboard')}
+      >
+        {t('仪表盘')}
+      </button>
+      <button
+        class={{ active: view === 'timeline' }}
+        aria-current={view === 'timeline' ? 'page' : undefined}
+        onclick={() => (view = 'timeline')}
+      >
+        {t('时间线')}
+      </button>
+      <button
+        class={{ active: view === 'calendar' }}
+        aria-current={view === 'calendar' ? 'page' : undefined}
+        onclick={() => (view = 'calendar')}
+      >
+        {t('日历')}
+      </button>
+      <button
+        class={{ active: view === 'compare' }}
+        aria-current={view === 'compare' ? 'page' : undefined}
+        onclick={() => (view = 'compare')}
+      >
+        {t('对比')}
+      </button>
+      <button
+        class={{ active: view === 'settings' }}
+        aria-current={view === 'settings' ? 'page' : undefined}
+        onclick={() => (view = 'settings')}
+      >
+        {t('设置')}
+      </button>
       <button onclick={togglePause}>{paused ? t('恢复监控') : t('暂停监控')}</button>
     </nav>
   </header>

@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/svelte';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/svelte';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { LightweightStats } from './lib/api';
 import { lang } from './lib/i18n';
@@ -72,5 +72,19 @@ describe('CalendarView', () => {
 
     await fireEvent.click(screen.getByRole('button', { name: 'Year' }));
     await waitFor(() => expect(m.getLightweightStats).toHaveBeenCalledTimes(2));
+  });
+
+  it('月/年切换只有一个选中', async () => {
+    m.getLightweightStats.mockReset();
+    m.getLightweightStats.mockResolvedValue(stats('2025-12-01', '2025-12-31', 7200));
+    render(CalendarView);
+    await waitFor(() => expect(m.getLightweightStats).toHaveBeenCalledTimes(1));
+
+    const group = screen.getByRole('group', { name: '日历视图' });
+    const pressedOf = (name: string) => within(group).getByRole('button', { name }).getAttribute('aria-pressed');
+    expect([pressedOf('月'), pressedOf('年')]).toEqual(['true', 'false']);
+
+    await fireEvent.click(within(group).getByRole('button', { name: '年' }));
+    expect([pressedOf('月'), pressedOf('年')]).toEqual(['false', 'true']);
   });
 });

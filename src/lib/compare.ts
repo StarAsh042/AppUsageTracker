@@ -3,6 +3,8 @@
 
 export type ComparePreset = 'today' | 'yesterday' | 'week' | 'month';
 
+export const COMPARE_PRESETS: readonly ComparePreset[] = ['today', 'yesterday', 'week', 'month'];
+
 export interface DateRange {
   from: string;
   to: string;
@@ -54,6 +56,15 @@ export function presetRange(kind: ComparePreset, now: Date = new Date()): Compar
     a: { from: dateKey(new Date(y, m - 1, 1)), to: dateKey(new Date(y, m, 0)) },
     b: { from: dateKey(new Date(y, m, 1)), to: today },
   };
+}
+
+/** 当前 A/B 两端与哪个预设完全一致；四个端点任一不同或交换了 A/B 都返回 null。 */
+export function matchComparePreset(a: DateRange, b: DateRange, now: Date = new Date()): ComparePreset | null {
+  for (const kind of COMPARE_PRESETS) {
+    const r = presetRange(kind, now);
+    if (r.a.from === a.from && r.a.to === a.to && r.b.from === b.from && r.b.to === b.to) return kind;
+  }
+  return null;
 }
 
 /** 变化率：始终按「较新 vs 较旧」计算，A/B 左右顺序不影响符号；较旧为 0 时返回 null */
