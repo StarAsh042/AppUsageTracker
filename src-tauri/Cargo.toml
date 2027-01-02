@@ -39,7 +39,7 @@ windows = { workspace = true, features = [
   "Win32_UI_WindowsAndMessaging",
 ] }
 winreg = "0.56"
-tauri-winrt-notification = "0.8"
+tauri-winrt-notification = "0.9"
 
 [lib]
 name = "app_usage_tracker_lib"
