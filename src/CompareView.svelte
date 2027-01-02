@@ -4,10 +4,12 @@
     deltaClass,
     formatDelta,
     localDateKey,
+    matchComparePreset,
     orderedDelta as rawDelta,
     presetRange,
     type ComparePreset,
   } from './lib/compare';
+  import ChoiceGroup from './lib/ChoiceGroup.svelte';
   import { lang, translate } from './lib/i18n';
 
   // 默认对比「今天」vs「昨天」：A = 昨天，B = 今天（A 仍是较早的一侧，变化率方向不变）
@@ -23,6 +25,14 @@
   let aliases = $state<Map<string, string>>(new Map());
 
   const t = $derived((s: string, params?: Record<string, string | number>) => translate($lang, s, params));
+  const presetOptions = $derived.by((): { value: ComparePreset; label: string }[] => [
+    { value: 'today', label: `${t('今天')} vs ${t('昨天')}` },
+    { value: 'yesterday', label: `${t('昨天')} vs ${t('前日')}` },
+    { value: 'week', label: `${t('本周')} vs ${t('上周')}` },
+    { value: 'month', label: `${t('本月')} vs ${t('上月')}` },
+  ]);
+  // 只从 A/B 的四个端点派生，手动改日期或交换后自动落到 null。
+  const activePreset = $derived(matchComparePreset({ from: aFrom, to: aTo }, { from: bFrom, to: bTo }));
 
   $effect(() => {
     api.getSettings().then((s) => {
@@ -166,10 +176,7 @@
     <input type="date" bind:value={bTo} min={bFrom} />
     <button class="ghost" onclick={swap}>⇄ {t('交换')}</button>
     <div class="spacer"></div>
-    <button class="ghost" onclick={() => preset('today')}>{t('今天')} vs {t('昨天')}</button>
-    <button class="ghost" onclick={() => preset('yesterday')}>{t('昨天')} vs {t('前日')}</button>
-    <button class="ghost" onclick={() => preset('week')}>{t('本周')} vs {t('上周')}</button>
-    <button class="ghost" onclick={() => preset('month')}>{t('本月')} vs {t('上月')}</button>
+    <ChoiceGroup label={t('对比预设')} value={activePreset} options={presetOptions} onchange={preset} />
   </div>
 
   {#if aData && bData}

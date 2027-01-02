@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/svelte';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/svelte';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { LightweightStats } from './lib/api';
 import CompareView from './CompareView.svelte';
@@ -62,5 +62,30 @@ describe('CompareView', () => {
     await new Promise((r) => setTimeout(r, 20));
     expect(screen.queryByText('2020-01-01 ~ 2020-01-01')).toBeNull();
     expect(screen.getAllByText('2小时0分').length).toBeGreaterThan(0);
+  });
+
+  it('预设随日期端点派生，交换或手改后清除', async () => {
+    m.getLightweightStats.mockResolvedValue(stats('2025-05-02', '2025-05-02', 3600));
+    const { container } = render(CompareView);
+    await waitFor(() => expect(m.getLightweightStats).toHaveBeenCalledTimes(2));
+
+    const group = screen.getByRole('group', { name: '对比预设' });
+    const names = ['今天 vs 昨天', '昨天 vs 前日', '本周 vs 上周', '本月 vs 上月'];
+    const pressedOf = (name: string) => within(group).getByRole('button', { name }).getAttribute('aria-pressed');
+    const all = () => names.map(pressedOf);
+    expect(all()).toEqual(['true', 'false', 'false', 'false']);
+
+    await fireEvent.click(within(group).getByRole('button', { name: '本周 vs 上周' }));
+    expect(all()).toEqual(['false', 'false', 'true', 'false']);
+
+    await fireEvent.click(screen.getByRole('button', { name: /交换/ }));
+    expect(all()).toEqual(['false', 'false', 'false', 'false']);
+
+    await fireEvent.click(within(group).getByRole('button', { name: '本周 vs 上周' }));
+    expect(all()).toEqual(['false', 'false', 'true', 'false']);
+    const aFrom = container.querySelector<HTMLInputElement>('input[type="date"]');
+    if (!aFrom) throw new Error('缺少 A 的起始日期输入框');
+    await fireEvent.input(aFrom, { target: { value: '2020-01-01' } });
+    expect(all()).toEqual(['false', 'false', 'false', 'false']);
   });
 });

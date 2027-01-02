@@ -1,5 +1,14 @@
 import { describe, expect, it } from 'vitest';
-import { dateKey, deltaClass, formatDelta, localDateKey, orderedDelta, presetRange } from './compare';
+import {
+  COMPARE_PRESETS,
+  dateKey,
+  deltaClass,
+  formatDelta,
+  localDateKey,
+  matchComparePreset,
+  orderedDelta,
+  presetRange,
+} from './compare';
 
 // 用本地时间构造，避免时区把日期推前一天
 const at = (y: number, m: number, d: number) => new Date(y, m - 1, d);
@@ -153,6 +162,32 @@ describe('presetRange', () => {
     for (const kind of ['today', 'yesterday', 'week', 'month'] as const) {
       const r = presetRange(kind, now);
       expect(r.a.from <= r.b.from).toBe(true);
+    }
+  });
+});
+
+describe('matchComparePreset', () => {
+  const now = at(2026, 11, 16);
+
+  it('四个预设的 A/B 端点都能匹配回自己', () => {
+    for (const kind of COMPARE_PRESETS) {
+      const r = presetRange(kind, now);
+      expect(matchComparePreset(r.a, r.b, now)).toBe(kind);
+    }
+  });
+
+  it('四个端点中任意一个不同都返回 null', () => {
+    const r = presetRange('week', now);
+    expect(matchComparePreset({ ...r.a, from: '2026-11-08' }, r.b, now)).toBeNull();
+    expect(matchComparePreset({ ...r.a, to: '2026-11-16' }, r.b, now)).toBeNull();
+    expect(matchComparePreset(r.a, { ...r.b, from: '2026-11-17' }, now)).toBeNull();
+    expect(matchComparePreset(r.a, { ...r.b, to: '2026-11-17' }, now)).toBeNull();
+  });
+
+  it('交换 A/B 后不再匹配任何预设', () => {
+    for (const kind of COMPARE_PRESETS) {
+      const r = presetRange(kind, now);
+      expect(matchComparePreset(r.b, r.a, now)).toBeNull();
     }
   });
 });

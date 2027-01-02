@@ -14,10 +14,12 @@
   } from './lib/api';
   import { lang, translate } from './lib/i18n';
   import { errText } from './lib/errors';
+  import ChoiceGroup from './lib/ChoiceGroup.svelte';
   import Modal from './lib/Modal.svelte';
   import RankingPanel from './lib/RankingPanel.svelte';
   import CategoryBreakdown from './lib/CategoryBreakdown.svelte';
   import TrendChart, { type TrendBar } from './lib/TrendChart.svelte';
+  import { presetSelection, type RangePreset, type RangeSelection } from './lib/rangePresets';
 
   let {
     focusDate = null,
@@ -27,8 +29,10 @@
     onConsume?: () => void;
   } = $props();
 
-  let from = $state(localDateKey());
-  let to = $state(localDateKey());
+  // 唯一的区间来源：要么来自某个快捷预设（带点击意图），要么是自定义日期。
+  let range = $state<RangeSelection>(presetSelection('today'));
+  const from = $derived(range.from);
+  const to = $derived(range.to);
   let data = $state<DashboardData | null>(null);
   let prevTotal = $state<number | null>(null);
   // 首帧就是"加载中"：挂载时 load() 还没跑完，否则会先闪一下"暂无数据"。
@@ -45,6 +49,17 @@
   let trendMode = $state<'duration' | 'score'>('duration');
 
   const t = $derived((s: string, params?: Record<string, string | number>) => translate($lang, s, params));
+  const rangeOptions = $derived.by((): { value: RangePreset; label: string }[] => [
+    { value: 'today', label: t('今天') },
+    { value: 'yesterday', label: t('昨天') },
+    { value: 'week', label: t('本周') },
+    { value: 'month', label: t('本月') },
+  ]);
+  const trendOptions = $derived.by((): { value: 'duration' | 'score'; label: string }[] => [
+    { value: 'duration', label: t('时长') },
+    { value: 'score', label: t('效率') },
+  ]);
+  const rangePreset = $derived(range.source === 'preset' ? range.preset : null);
   let aliases = $state<Map<string, string>>(new Map());
 
   function aliasName(key: string, fallback: string): string {
@@ -158,8 +173,7 @@
   // 都把 from/to 钉死在那一天，界面再也回不到今天。
   $effect(() => {
     if (!focusDate) return;
-    from = focusDate;
-    to = focusDate;
+    range = { source: 'custom', from: focusDate, to: focusDate };
     onConsume?.();
   });
 
@@ -280,26 +294,17 @@
     }));
   });
 
-  function setRange(kind: 'today' | 'yesterday' | 'week' | 'month') {
-    const d = new Date();
-    if (kind === 'today') {
-      from = localDateKey();
-      to = localDateKey();
-    } else if (kind === 'yesterday') {
-      from = localDateKey(-1);
-      to = localDateKey(-1);
-    } else if (kind === 'week') {
-      const dow = (d.getDay() + 6) % 7;
-      const s = new Date(d);
-      s.setDate(d.getDate() - dow);
-      const p = (n: number) => String(n).padStart(2, '0');
-      from = `${s.getFullYear()}-${p(s.getMonth() + 1)}-${p(s.getDate())}`;
-      to = localDateKey();
-    } else {
-      const p = (n: number) => String(n).padStart(2, '0');
-      from = `${d.getFullYear()}-${p(d.getMonth() + 1)}-01`;
-      to = localDateKey();
-    }
+  function setRange(kind: RangePreset) {
+    range = presetSelection(kind);
+  }
+
+  // 手动改任一端都会离开展示中的快捷预设，即使日期碰巧与某个预设相同。
+  function setCustomFrom(value: string) {
+    range = { source: 'custom', from: value, to: range.to };
+  }
+
+  function setCustomTo(value: string) {
+    range = { source: 'custom', from: range.from, to: value };
   }
 
   async function exportCsv() {
@@ -360,16 +365,11 @@
 
 <div class="dash">
   <div class="toolbar">
-    <div class="ranges">
-      <button onclick={() => setRange('today')}>{t('今天')}</button>
-      <button onclick={() => setRange('yesterday')}>{t('昨天')}</button>
-      <button onclick={() => setRange('week')}>{t('本周')}</button>
-      <button onclick={() => setRange('month')}>{t('本月')}</button>
-    </div>
+    <ChoiceGroup label={t('时间范围')} value={rangePreset} options={rangeOptions} onchange={setRange} />
     <div class="dates">
-      <input type="date" bind:value={from} max={to} />
+      <input type="date" value={range.from} max={range.to} oninput={(e) => setCustomFrom(e.currentTarget.value)} />
       <span>{t('至')}</span>
-      <input type="date" bind:value={to} min={from} />
+      <input type="date" value={range.to} min={range.from} oninput={(e) => setCustomTo(e.currentTarget.value)} />
     </div>
     <div class="spacer"></div>
     <button class="ghost" onclick={exportCsv}>{t('导出')} CSV</button>
@@ -440,12 +440,13 @@
           <div class="panel trend">
             <div class="panel-title trend-head">
               <span>{trendMode === 'duration' ? t('每日活跃') : t('效率趋势')}</span>
-              <span class="t-switch">
-                <button class={{ on: trendMode === 'duration' }} onclick={() => (trendMode = 'duration')}>
-                  {t('时长')}
-                </button>
-                <button class={{ on: trendMode === 'score' }} onclick={() => (trendMode = 'score')}>{t('效率')}</button>
-              </span>
+              <ChoiceGroup
+                label={t('趋势指标')}
+                value={trendMode}
+                options={trendOptions}
+                onchange={(v) => (trendMode = v)}
+                size="sm"
+              />
             </div>
             <TrendChart bars={trendBars} empty={t('暂无数据')} />
           </div>
@@ -519,26 +520,6 @@
     display: flex;
     align-items: center;
     gap: 14px;
-  }
-
-  .ranges {
-    display: flex;
-    gap: 6px;
-  }
-
-  .ranges button {
-    background: var(--card);
-    border: 1px solid var(--border);
-    color: var(--text-dim);
-    border-radius: 7px;
-    padding: 6px 14px;
-    cursor: pointer;
-    font-size: 13px;
-  }
-
-  .ranges button:hover {
-    color: var(--text);
-    border-color: var(--accent);
   }
 
   .dates {
@@ -666,27 +647,6 @@
     display: flex;
     align-items: center;
     justify-content: space-between;
-  }
-
-  .t-switch {
-    display: inline-flex;
-    gap: 4px;
-  }
-
-  .t-switch button {
-    background: var(--card2);
-    border: 1px solid var(--border);
-    color: var(--text-dim);
-    border-radius: 6px;
-    padding: 3px 10px;
-    font-size: 11px;
-    cursor: pointer;
-  }
-
-  .t-switch button.on {
-    background: var(--accent);
-    border-color: var(--accent);
-    color: #fff;
   }
 
   .loading {
